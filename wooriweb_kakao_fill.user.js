@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.2.2
+// @version      0.2.3
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -556,7 +556,8 @@
   };
 
   // ── 입력 도우미 ──
-  const filled = [], warns = [];
+  const filled = [], warns = [], alerts = [];
+  const alertLater = m => alerts.push(m);
   function mark(el, ok) {
     if (!el) return;
     el.style.outline = ok ? '2px solid #34a853' : '2px solid #f1c232';
@@ -654,7 +655,7 @@
       mark(m, false);
       const who = [managerName, managerPhone].filter(Boolean).join(' / ') || '메시지에 담당자 없음';
       warns.push('유치자(담당자): 못 찾음 — 확인 필요 (' + who + ')');
-      alert('[자동채우기] 유치자 담당자를 찾지 못했어요.\n담당자: ' + who + '\n직접 선택해 주세요.');
+      alertLater('유치자 담당자를 찾지 못했어요 (' + who + ') — 직접 선택');
     }
   }
 
@@ -910,22 +911,43 @@
 
   // ── 메인: 정리 결과를 화면에 채우기 ──
   async function fillAll(rows, text, dealerValue, manualDealer) {
-    filled.length = 0; warns.length = 0;
+    filled.length = 0; warns.length = 0; alerts.length = 0;
     const L = W.KkfLearn;
     if (L) { try { await L.ready; } catch (e) {} const v0 = {}; rows.forEach(r => { v0[r.key] = r.value; }); L.reset([v0.name, v0.payHolder, v0.giftHolder]); }
     await fillCore(rows, text, dealerValue);
-    const vF = {}; rows.forEach(r => { vF[r.key] = r.value; });
-    if (!L) { await finishFields(vF); return; }
-    const used = await L.apply(el => { fire(el); mark(el, true); });
+    const vF = {}; rows.forEach(r => { vF[r.key] = r.value; }); lastV = vF;
+    if (!L) { await finishFields(vF); showAlerts(); return; }
+    let used = [];
+    try { used = await L.apply(el => { fire(el); mark(el, true); }); } catch (e) {}
     used.forEach(lb => {
       filled.push(lb + '(학습)');
       for (let k = warns.length - 1; k >= 0; k--) if (warns[k].startsWith(lb)) warns.splice(k, 1);
     });
     L.snapshot();
     if (manualDealer) L.markManual('dealer_code');
-    await finishFields(vF);
+    try { await finishFields(vF); } catch (e) {}
+    showAlerts();
   }
   // 상세주소·지역은 맨 마지막에 넣고, 우리웹이 지우면 다시 넣기
+  // 거래처를 나중에 고를 때
+  let lastV = null;
+  async function setDealer(value) {
+    if (!value) return;
+    for (let k = warns.length - 1; k >= 0; k--) if (/^유치자/.test(warns[k])) warns.splice(k, 1);
+    alerts.length = 0;
+    await chooseDealer(value, lastV && lastV.managerName, lastV && lastV.managerPhone);
+    const L = W.KkfLearn;
+    if (L) {
+      const dEl = $n('dealer_code');
+      const dt = dEl && dEl.selectedIndex > 0 ? dEl.options[dEl.selectedIndex].text.trim() : '';
+      if (dt) L.add('g_yuchi_m_id', '담당자', dt, (lastV && lastV.managerName) || '담당자없음', '유치자(담당자)');
+      L.markManual('dealer_code');
+    }
+    showAlerts();
+  }
+  function showAlerts() {
+    if (alerts.length) setTimeout(() => alert('[자동채우기] 확인해 주세요\n\n- ' + alerts.join('\n- ')), 50);
+  }
   async function finishFields(v) {
     const det = v.addrDetail;
     const putDetail = () => { const e = $n('c_address_etc'); if (det && e && e.value !== det) { e.value = det; fire(e); mark(e, true); return true; } return false; };
@@ -948,125 +970,137 @@
     const rowWarn = {}; rows.forEach(r => { if (r.warn) rowWarn[r.key] = r.warn; });
     const productRaw = (text.match(/(?:인터넷\s*상품|^\s*\*?\s*상품)[^:\n]*[:：]\s*(.*)/m) || [])[1] || '';
 
-    // 고객
-    setText('c_name', v.name, '고객명');
-    if (v.rrn) {
-      const [a, b] = v.rrn.split('-');
-      setText('c_jumin1', a, '주민번호 앞');
-      setText('c_jumin2', b, '주민번호 뒤', /\*/.test(b || '') ? '뒷자리 불완전' : '');
-    }
-    if (v.addr) { setText('c_address', v.addr, '주소', rowWarn.addr); await fillZip(v.addr); }
-    setText('c_address_etc', v.addrDetail, '상세주소');
     const Lr = W.KkfLearn ? (n, f, sc, p, lb) => W.KkfLearn.add(n, f, sc, p, lb) : () => {};
     const rawOf = k => (rows.find(r => r.key === k) || {}).raw || '';
-    Lr('c_tel2_com', '핸드폰통신사', '', rawOf('mobile') || rawOf('mobileCarrier'), '핸드폰 통신사');
-    if (v.mobileCarrier && MOBILE[v.mobileCarrier]) setSelectBy('c_tel2_com', byValue(MOBILE[v.mobileCarrier]), '핸드폰 통신사');
-    else if (v.mobile) needCheck('c_tel2_com', '핸드폰 통신사', '통신사 확인');
-    setText('c_tel2', v.mobile, '핸드폰');
-    setText('c_email', v.email, '이메일');
+    // 고객
+    try {
+      setText('c_name', v.name, '고객명');
+      if (v.rrn) {
+        const [a, b] = v.rrn.split('-');
+        setText('c_jumin1', a, '주민번호 앞');
+        setText('c_jumin2', b, '주민번호 뒤', /\*/.test(b || '') ? '뒷자리 불완전' : '');
+      }
+      if (v.addr) { setText('c_address', v.addr, '주소', rowWarn.addr); await fillZip(v.addr); }
+      setText('c_address_etc', v.addrDetail, '상세주소');
+      Lr('c_tel2_com', '핸드폰통신사', '', rawOf('mobile') || rawOf('mobileCarrier'), '핸드폰 통신사');
+      if (v.mobileCarrier && MOBILE[v.mobileCarrier]) setSelectBy('c_tel2_com', byValue(MOBILE[v.mobileCarrier]), '핸드폰 통신사');
+      else if (v.mobile) needCheck('c_tel2_com', '핸드폰 통신사', '통신사 확인');
+      setText('c_tel2', v.mobile, '핸드폰');
+      setText('c_email', v.email, '이메일');
+    } catch (e) { warns.push('고객 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
 
     // 납부
-    const jumin = (v.rrn || '').split('-');
-    if (v.payMethod === '카드') {
-      clickRadio('g_give_type', 'B');
-      setText('g_card_no', v.payCard, '카드번호', /\*/.test(v.payCard || '') ? '카드번호 불완전' : '');
-      if (v.payExpiry) { const [mm, yy] = v.payExpiry.split('/'); setText('g_card_gigan', '20' + yy + '년 ' + mm + '월', '카드 유효기간'); }
-      const payRaw = (rows.find(r => r.key === 'payMethod') || {}).raw || '';
-      Lr('g_card_idx', '카드사', '', payRaw, '카드사');
-      const cc = cardCompany(payRaw.replace(/^[^:：]*[:：]/, ''));
-      if (!(cc && setSelectBy('g_card_idx', byText(cc), '카드사'))) needCheck('g_card_idx', '카드사', cc ? cc + '를 목록에서 못 찾음' : '메시지에 카드사 없음 — 직접 선택');
-      const holder = v.payHolder || v.name;
-      setText('g_card_name', holder, '카드주명', v.payHolder ? '' : '카드주가 없어 고객 본인으로 채움');
-      if (holder === v.name && jumin[0]) { setText('g_card_jumin1', jumin[0], '카드주 주민번호'); setText('g_card_jumin2', jumin[1], '카드주 주민번호 뒤'); }
-    } else if (v.payMethod === '계좌') {
-      clickRadio('g_give_type', 'A');
-      await sleep(100);
-      Lr('g_bank_idx', '납부은행', '', rawOf('payMethod'), '납부 은행');
-      const bn = BANK[v.payBank];
-      if (!(bn && setSelectBy('g_bank_idx', byText(bn), '납부 은행'))) needCheck('g_bank_idx', '납부 은행', '은행 확인 (' + (v.payBank || '미기재') + ')');
-      setText('g_bank_no', v.payAccount, '납부 계좌');
-      const holder = v.payHolder || v.name;
-      setText('g_bank_name', holder, '예금주', v.payHolder ? '' : '예금주가 없어 고객 본인으로 채움');
-      if (holder === v.name) { setText('g_bank_relation', '본인', '고객과 관계'); setCheck('g_info_chk', true); }
-    } else {
-      needCheck('g_bank_no', '납부 정보', '납부 정보 없음');
-    }
+    try {
+      const jumin = (v.rrn || '').split('-');
+      if (v.payMethod === '카드') {
+        clickRadio('g_give_type', 'B');
+        setText('g_card_no', v.payCard, '카드번호', /\*/.test(v.payCard || '') ? '카드번호 불완전' : '');
+        if (v.payExpiry) { const [mm, yy] = v.payExpiry.split('/'); setText('g_card_gigan', '20' + yy + '년 ' + mm + '월', '카드 유효기간'); }
+        const payRaw = (rows.find(r => r.key === 'payMethod') || {}).raw || '';
+        Lr('g_card_idx', '카드사', '', payRaw, '카드사');
+        const cc = cardCompany(payRaw.replace(/^[^:：]*[:：]/, ''));
+        if (!(cc && setSelectBy('g_card_idx', byText(cc), '카드사'))) needCheck('g_card_idx', '카드사', cc ? cc + '를 목록에서 못 찾음' : '메시지에 카드사 없음 — 직접 선택');
+        const holder = v.payHolder || v.name;
+        setText('g_card_name', holder, '카드주명', v.payHolder ? '' : '카드주가 없어 고객 본인으로 채움');
+        if (holder === v.name && jumin[0]) { setText('g_card_jumin1', jumin[0], '카드주 주민번호'); setText('g_card_jumin2', jumin[1], '카드주 주민번호 뒤'); }
+      } else if (v.payMethod === '계좌') {
+        clickRadio('g_give_type', 'A');
+        await sleep(100);
+        Lr('g_bank_idx', '납부은행', '', rawOf('payMethod'), '납부 은행');
+        const bn = BANK[v.payBank];
+        if (!(bn && setSelectBy('g_bank_idx', byText(bn), '납부 은행'))) needCheck('g_bank_idx', '납부 은행', '은행 확인 (' + (v.payBank || '미기재') + ')');
+        setText('g_bank_no', v.payAccount, '납부 계좌');
+        const holder = v.payHolder || v.name;
+        setText('g_bank_name', holder, '예금주', v.payHolder ? '' : '예금주가 없어 고객 본인으로 채움');
+        if (holder === v.name) { setText('g_bank_relation', '본인', '고객과 관계'); setCheck('g_info_chk', true); }
+      } else {
+        needCheck('g_bank_no', '납부 정보', '납부 정보 없음');
+      }
+    } catch (e) { warns.push('납부 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
 
     // 사은품
-    if (v.giftAmt) setText('g_sp_price', v.giftAmt.replace(/\D/g, ''), '사은품 금액', rowWarn.giftAmt);
-    const gRow = rows.find(r => r.key === 'giftAmt');
-    if (gRow && gRow.alert) {
-      if (!v.giftAmt) needCheck('g_sp_price', '사은품 금액', gRow.alert);
-      alert('[자동채우기] 사은품 금액을 확인해 주세요.\n' + gRow.alert);
-    }
-    if (v.giftTo === '유치자') setSelectBy('g_sp_give_type', byValue('A'), '사은품 지급처');
-    else if (v.giftTo === '본사') setSelectBy('g_sp_give_type', byValue('B'), '사은품 지급처');
-    else if (v.giftAmt) needCheck('g_sp_give_type', '사은품 지급처', '지급처 확인');
-    if (!v.giftAmt && v.giftTo) needCheck('g_sp_price', '사은품 금액', '지급처는 있는데 금액 없음');
-    if (/상동|동일|납부계좌와 같은/.test(rows.find(r => r.key === 'giftBank')?.warn || '') && v.payMethod === '계좌') {
-      setCheck('g_sp_bank_chk', true); filled.push('사은품계좌(위 은행과 동일)');
-    } else if (v.giftAccount) {
-      Lr('g_sp_bank_idx', '사은품은행', '', rawOf('giftBank') || rawOf('giftAccount'), '사은품 은행');
-      const gb = BANK[v.giftBank];
-      if (!(gb && setSelectBy('g_sp_bank_idx', byText(gb), '사은품 은행'))) needCheck('g_sp_bank_idx', '사은품 은행', '은행 확인 (' + (v.giftBank || '미기재') + ')');
-      setText('g_sp_bank_no', v.giftAccount, '사은품 계좌');
-      if (!setText('g_sp_bank_name', v.giftHolder, '사은품 예금주')) needCheck('g_sp_bank_name', '사은품 예금주', '예금주 없음');
-    }
+    try {
+      if (v.giftAmt) setText('g_sp_price', v.giftAmt.replace(/\D/g, ''), '사은품 금액', rowWarn.giftAmt);
+      const gRow = rows.find(r => r.key === 'giftAmt');
+      if (gRow && gRow.alert) {
+        if (!v.giftAmt) needCheck('g_sp_price', '사은품 금액', gRow.alert);
+        alertLater('사은품 금액 확인: ' + gRow.alert);
+      }
+      if (v.giftTo === '유치자') setSelectBy('g_sp_give_type', byValue('A'), '사은품 지급처');
+      else if (v.giftTo === '본사') setSelectBy('g_sp_give_type', byValue('B'), '사은품 지급처');
+      else if (v.giftAmt) needCheck('g_sp_give_type', '사은품 지급처', '지급처 확인');
+      if (!v.giftAmt && v.giftTo) needCheck('g_sp_price', '사은품 금액', '지급처는 있는데 금액 없음');
+      if (/상동|동일|납부계좌와 같은/.test(rows.find(r => r.key === 'giftBank')?.warn || '') && v.payMethod === '계좌') {
+        setCheck('g_sp_bank_chk', true); filled.push('사은품계좌(위 은행과 동일)');
+      } else if (v.giftAccount) {
+        Lr('g_sp_bank_idx', '사은품은행', '', rawOf('giftBank') || rawOf('giftAccount'), '사은품 은행');
+        const gb = BANK[v.giftBank];
+        if (!(gb && setSelectBy('g_sp_bank_idx', byText(gb), '사은품 은행'))) needCheck('g_sp_bank_idx', '사은품 은행', '은행 확인 (' + (v.giftBank || '미기재') + ')');
+        setText('g_sp_bank_no', v.giftAccount, '사은품 계좌');
+        if (!setText('g_sp_bank_name', v.giftHolder, '사은품 예금주')) needCheck('g_sp_bank_name', '사은품 예금주', '예금주 없음');
+      }
+    } catch (e) { warns.push('사은품 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
 
     // 기타 내용(상품 채우기 전에 먼저)
-    buildBigo(v, { productRaw });
+    try {
+      buildBigo(v, { productRaw });
+    } catch (e) { warns.push('기타 내용 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
 
     // 거래처
-    const headerName = (text.match(/^\s*\[([^\]]+)\]/) || [])[1] || '';
-    Lr('dealer_code', '거래처', '', v.agency || headerName, '유치자(회사)');
-    if (dealerValue) await chooseDealer(dealerValue, v.managerName, v.managerPhone);
-    const dEl = $n('dealer_code');
-    const dealerText = dEl && dEl.selectedIndex > 0 ? dEl.options[dEl.selectedIndex].text.trim() : '';
-    if (dealerText) Lr('g_yuchi_m_id', '담당자', dealerText, v.managerName || '담당자없음', '유치자(담당자)');
-    else needCheck('dealer_code', '유치자(회사)', '거래처를 못 찾음 — 직접 선택');
+    try {
+      const headerName = (text.match(/^\s*\[([^\]]+)\]/) || [])[1] || '';
+      Lr('dealer_code', '거래처', '', v.agency || headerName, '유치자(회사)');
+      if (dealerValue) await chooseDealer(dealerValue, v.managerName, v.managerPhone);
+      const dEl = $n('dealer_code');
+      const dealerText = dEl && dEl.selectedIndex > 0 ? dEl.options[dEl.selectedIndex].text.trim() : '';
+      if (dealerText) Lr('g_yuchi_m_id', '담당자', dealerText, v.managerName || '담당자없음', '유치자(담당자)');
+      else needCheck('dealer_code', '유치자(회사)', '거래처를 못 찾음 — 직접 선택');
+    } catch (e) { warns.push('거래처 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
 
     // 상품
-    const comp = COMPANY[v.carrier];
-    if (!comp) { needCheck('g_article1_idx', '회사 선택', '통신사 확인 (' + (v.carrier || '미기재') + ')'); return; }
-    setSelectBy('g_article1_idx', byValue(comp), '회사 선택');
-    const tvText = v.tv || '';
-    const tvParts = tvText.split(/\s*[+/]\s*/).filter(Boolean);
-    const TVWORD = /스탠다드|베이직|이코노미|프라임|라이트|에센스|모든g|all|올|실속형|기본형|일반형|프리미엄|포인트|초이스|pro|pop\d+|btv|tv|티비|셋탑|스마트3|uhd|지니|ai\d|애플|사운드바|안드로이드/i;
-    const tvWords = tvParts.filter(t => TVWORD.test(t));
-    const kw = norm([productRaw, tvText, v.combo, v.extras, v.memo, v.tel, v.voip].join(' '));
-    const tvN = re => ((text.match(re) || [])[1] || '').trim();
-    const tv2Raw = tvN(/셋탑\s*②[^:：;\n]*[:：;][ \t]*(.*)/) || tvN(/셋탑\s*③[^:：;\n]*[:：;][ \t]*(.*)/);
-    const rowsP = [];
-    if (v.speed || /인터넷|기가/.test(productRaw)) rowsP.push({ kind: 'internet' });
-    const isTv = tvWords.length > 0;
-    if (isTv) rowsP.push({ kind: 'tv' });
-    const none = s => !s || /^(x|없음|무|-|해당없음)$/i.test(String(s).trim());
-    if (!none(v.tel)) rowsP.push({ kind: 'phone', text: v.tel });
-    if (!none(v.voip)) rowsP.push({ kind: 'phone', text: v.voip, voip: true });
-    const cctv = (v.extras || '').match(/CCTV ×(\d+)/);
-    if (cctv) rowsP.push({ kind: 'cctv', count: cctv[1] });
-    const mainKinds = new Set(rowsP.map(r => r.kind)).size;
-    if (isTv && (tv2Raw || /다셋탑|추가\s*셋탑|추셋|tv\s*2대|셋탑\s*2대/i.test(productRaw + ' ' + (v.memo || '')))) rowsP.push({ kind: 'multi' });
-    const set = mainKinds >= 3 ? 'C' : mainKinds === 2 ? 'B' : 'A';
-    setSelectBy('g_article_set', byValue(set), '결합 구성');
-    await sleep(300);
-    const d = { comp, speed: v.speed, wifi: v.wifi, kw, tvWords, tvkw: norm(tvText), tv2kw: norm(tv2Raw), tv2Words: tv2Raw.split(/\s*[+/]\s*/).filter(Boolean), oss: !!(v.oss_prev || v.oss_cancel || v.oss_addr || v.oss_prod) };
-    if (!rowsP.length) needCheck('g_article2_idx1', '상품1', '상품 정보 없음');
-    const compText = (Object.keys(COMPANY).find(k => COMPANY[k] === comp)) || '';
-    const LBL = { internet: '인터넷', tv: 'TV', phone: '전화', cctv: 'CCTV', multi: '다셋탑' };
-    for (let i = 0; i < rowsP.length && i < 5; i++) {
-      const r = rowsP[i], n = i + 1, lb = LBL[r.kind];
-      await fillProductRow(n, r, d);
-      const ph = r.kind === 'internet' ? productRaw + ' ' + (v.wifi || '') : r.kind === 'tv' ? tvText : r.kind === 'multi' ? (tv2Raw || tvText) :
-        r.kind === 'phone' ? (r.voip ? '인터넷전화 ' : '일반전화 ') + r.text : 'CCTV ' + productRaw;
-      Lr('g_article3_idx' + n, lb + '옵션', compText, ph, '상품' + n + ' 옵션');
-      Lr('g_code_sale' + n, lb + (r.kind === 'internet' ? '진행구분' : r.kind === 'phone' ? '요금제' : '셋탑'), compText, ph, '상품' + n + (r.kind === 'internet' ? ' 진행구분' : r.kind === 'phone' ? ' 요금제/구분' : ' 셋탑'));
-      Lr('g_code_service' + n, lb + '부가서비스', compText, ph, '상품' + n + ' 부가서비스');
-    }
-    if (tvParts.length && !isTv) warns.push('기타 구성 확인: ' + v.tv);
+    try {
+      const comp = COMPANY[v.carrier];
+      if (!comp) { needCheck('g_article1_idx', '회사 선택', '통신사 확인 (' + (v.carrier || '미기재') + ')'); return; }
+      setSelectBy('g_article1_idx', byValue(comp), '회사 선택');
+      const tvText = v.tv || '';
+      const tvParts = tvText.split(/\s*[+/]\s*/).filter(Boolean);
+      const TVWORD = /스탠다드|베이직|이코노미|프라임|라이트|에센스|모든g|all|올|실속형|기본형|일반형|프리미엄|포인트|초이스|pro|pop\d+|btv|tv|티비|셋탑|스마트3|uhd|지니|ai\d|애플|사운드바|안드로이드/i;
+      const tvWords = tvParts.filter(t => TVWORD.test(t));
+      const kw = norm([productRaw, tvText, v.combo, v.extras, v.memo, v.tel, v.voip].join(' '));
+      const tvN = re => ((text.match(re) || [])[1] || '').trim();
+      const tv2Raw = tvN(/셋탑\s*②[^:：;\n]*[:：;][ \t]*(.*)/) || tvN(/셋탑\s*③[^:：;\n]*[:：;][ \t]*(.*)/);
+      const rowsP = [];
+      if (v.speed || /인터넷|기가/.test(productRaw)) rowsP.push({ kind: 'internet' });
+      const isTv = tvWords.length > 0;
+      if (isTv) rowsP.push({ kind: 'tv' });
+      const none = s => !s || /^(x|없음|무|-|해당없음)$/i.test(String(s).trim());
+      if (!none(v.tel)) rowsP.push({ kind: 'phone', text: v.tel });
+      if (!none(v.voip)) rowsP.push({ kind: 'phone', text: v.voip, voip: true });
+      const cctv = (v.extras || '').match(/CCTV ×(\d+)/);
+      if (cctv) rowsP.push({ kind: 'cctv', count: cctv[1] });
+      const mainKinds = new Set(rowsP.map(r => r.kind)).size;
+      if (isTv && (tv2Raw || /다셋탑|추가\s*셋탑|추셋|tv\s*2대|셋탑\s*2대/i.test(productRaw + ' ' + (v.memo || '')))) rowsP.push({ kind: 'multi' });
+      const set = mainKinds >= 3 ? 'C' : mainKinds === 2 ? 'B' : 'A';
+      setSelectBy('g_article_set', byValue(set), '결합 구성');
+      await sleep(300);
+      const d = { comp, speed: v.speed, wifi: v.wifi, kw, tvWords, tvkw: norm(tvText), tv2kw: norm(tv2Raw), tv2Words: tv2Raw.split(/\s*[+/]\s*/).filter(Boolean), oss: !!(v.oss_prev || v.oss_cancel || v.oss_addr || v.oss_prod) };
+      if (!rowsP.length) needCheck('g_article2_idx1', '상품1', '상품 정보 없음');
+      const compText = (Object.keys(COMPANY).find(k => COMPANY[k] === comp)) || '';
+      const LBL = { internet: '인터넷', tv: 'TV', phone: '전화', cctv: 'CCTV', multi: '다셋탑' };
+      for (let i = 0; i < rowsP.length && i < 5; i++) {
+        const r = rowsP[i], n = i + 1, lb = LBL[r.kind];
+        try { await fillProductRow(n, r, d); } catch (e) { warns.push('상품' + n + ' 입력 중 오류: ' + e.message + ' — 이 줄만 직접 확인'); }
+        const ph = r.kind === 'internet' ? productRaw + ' ' + (v.wifi || '') : r.kind === 'tv' ? tvText : r.kind === 'multi' ? (tv2Raw || tvText) :
+          r.kind === 'phone' ? (r.voip ? '인터넷전화 ' : '일반전화 ') + r.text : 'CCTV ' + productRaw;
+        Lr('g_article3_idx' + n, lb + '옵션', compText, ph, '상품' + n + ' 옵션');
+        Lr('g_code_sale' + n, lb + (r.kind === 'internet' ? '진행구분' : r.kind === 'phone' ? '요금제' : '셋탑'), compText, ph, '상품' + n + (r.kind === 'internet' ? ' 진행구분' : r.kind === 'phone' ? ' 요금제/구분' : ' 셋탑'));
+        Lr('g_code_service' + n, lb + '부가서비스', compText, ph, '상품' + n + ' 부가서비스');
+      }
+      if (tvParts.length && !isTv) warns.push('기타 구성 확인: ' + v.tv);
+    } catch (e) { warns.push('상품 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
   }
 
-  W.WooriwebFiller = { fillAll, dealerCandidates, filled, warns, zipCands, applyJuso };
+  W.WooriwebFiller = { fillAll, dealerCandidates, setDealer, filled, warns, zipCands, applyJuso };
 })();
 
 // 화면 오른쪽 패널
@@ -1123,14 +1157,25 @@
       h += `<div class="box w"><b>주소를 골라주세요</b> (우편번호 자동 입력)</div><div class="cand zip">` +
         F.zipCands.map((j, k) => `<button class="b" data-z="${k}">[${esc(j.zipNo)}] ${esc(j.roadAddr)}</button>`).join('') + `</div>`;
     }
+    if (dealerCands) {
+      h += `<div class="box w"><b>거래처를 골라주세요</b> (나머지는 이미 채웠어요)<br>메시지의 접수처: ${esc(dealerMsg)}</div><div class="cand dl">` +
+        dealerCands.map(c => `<button class="b" data-v="${esc(c.value)}">${esc(c.text)}</button>`).join('') +
+        `<div class="lrn">목록에 없으면 우리웹 칸에서 직접 고르세요.</div></div>`;
+    }
     h += `<div class="lrn">${L && L.on ? '틀린 칸을 고치고 「저장하기」를 누르면 고친 내용이 학습 기록에 올라가요.' : '학습 기능 꺼짐 (설정 전)'}</div>`;
     out.innerHTML = h;
+    out.querySelectorAll('[data-v]').forEach(b => b.onclick = async () => {
+      b.textContent = '선택 중…';
+      await F.setDealer(b.dataset.v);
+      dealerCands = null; showResult();
+    });
     out.querySelectorAll('[data-z]').forEach(b => b.onclick = () => {
       F.applyJuso(F.zipCands[+b.dataset.z]);
       F.warns.splice(0, F.warns.length, ...F.warns.filter(w => !/^우편번호/.test(w)));
       F.zipCands.length = 0; showResult();
     });
   }
+  let dealerCands = null, dealerMsg = '';
   async function run(rows, text, dealerValue, manual) {
     out.innerHTML = '<div class="box ok">채우는 중… (상품 목록을 불러오는 동안 잠시 기다려 주세요)</div>';
     try { await F.fillAll(rows, text, dealerValue, manual); }
@@ -1143,24 +1188,21 @@
     const rows = P.parse(text);
     const v = {}; rows.forEach(r => v[r.key] = r.value);
     const header = (text.match(/^\s*\[([^\]]+)\]/) || [])[1] || '';
+    dealerCands = null;
     const L = window.KkfLearn;
     if (L) {
       try { await L.ready; } catch (e) {}
-      L.reset([v.name, v.payHolder, v.giftHolder]);
       const lv = L.lookup('거래처', '', v.agency || header);
       const dEl = document.querySelector('[name="dealer_code"]');
       const lo = lv && dEl && Array.from(dEl.options).find(o => o.text.replace(/\s/g, '') === lv.replace(/\s/g, ''));
-      if (lo) return run(rows, text, lo.value);
+      if (lo) return run(rows, text, lo.value, false);
     }
     const cands = F.dealerCandidates([v.agency, header]);
     const best = cands[0], second = cands[1];
     if (best && best.s >= 0.8 && (!second || best.s - second.s >= 0.08)) return run(rows, text, best.value, false);
-    // 애매하면 후보를 보여주고 고르게 하기
-    const top = cands.filter(c => c.s >= 0.4).slice(0, 6);
-    let h = `<div class="box w"><b>거래처를 골라주세요</b><br>메시지의 접수처: ${esc(v.agency || header || '(없음)')}</div><div class="cand">`;
-    h += top.map(c => `<button class="b" data-v="${esc(c.value)}">${esc(c.text)}</button>`).join('');
-    h += `<button class="b" data-v="">목록에 없음 — 나중에 직접 선택</button></div>`;
-    out.innerHTML = h;
-    out.querySelectorAll('[data-v]').forEach(b => b.onclick = () => run(rows, text, b.dataset.v, true));
+    // 애매하면 거래처만 비워 두고 나머지는 바로 채움 → 결과 화면에서 후보 고르기
+    dealerCands = cands.filter(c => c.s >= 0.4).slice(0, 6);
+    dealerMsg = v.agency || header || '(없음)';
+    return run(rows, text, '', false);
   }
 })();
