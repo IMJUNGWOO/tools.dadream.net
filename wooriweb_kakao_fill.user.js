@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.2.1
+// @version      0.2.2
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -40,6 +40,7 @@
     ['wifi',        /와이파이|wifi/i],
     ['tv1',         /셋탑\s*①|셋탑\s*1|TV.*①/i],
     ['tv2',         /셋탑\s*②|셋탑\s*2|TV.*②/i],
+    ['tv3',         /셋탑\s*③|셋탑\s*3|TV.*③/i],
     ['tel',         /시내\s*전화/],
     ['voip',        /인터넷\s*전화/],
     ['fee',         /월\s*요금/],
@@ -128,7 +129,7 @@
     else if (/sk\s*telecom|skt|텔레콤/i.test(s)) hits.push('SKT');
     else if (/\bsk\b|sk(?=[.\s,/]|$)/i.test(s)) hits.push('SK(구분 필요)');
     if (!hits.includes('LG SOHO') && !hits.includes('LG HelloVision') && /lg|u\+|유플|엘지/i.test(s)) hits.push('LG U+');
-    if (!hits.includes('KT Skylife') && /kt/i.test(s)) hits.push('KT');
+    if (!hits.includes('KT Skylife') && /kt/i.test(s.replace(/skt|sk\s*telecom/ig, ''))) hits.push('KT');
     return hits;
   }
   function bankOf(s) {
@@ -207,6 +208,11 @@
     const pieces = raw.split(/\s*\+\s*|\s*,\s*/).filter(Boolean);
     for (let p of pieces) {
       let used = false;
+      if (!r.speed && !/\d\s*(m|메가|mb|g|기가|gb)/i.test(p)) {
+        if (/기가\s*라이트|기가\s*슬림/i.test(p)) { r.speed = '500M'; used = true; }
+        else if (/광랜/.test(p)) { r.speed = '100M'; used = true; }
+      }
+      p = p.replace(/기가\s*라이트|기가\s*슬림|광랜/g, ' ');
       const sp = p.match(/(\d+(?:\.\d+)?)\s*(m|메가|mb|g|기가|gb)/i);
       if (!r.speed && sp) {
         let n = parseFloat(sp[1]); const unit = sp[2].toLowerCase();
@@ -228,7 +234,7 @@
       else if (rest) { /* 구분 기호만 남은 경우 버림 */ }
       else if (!used && !/인터넷/.test(p)) r.parts.push(p);
     }
-    if (!r.speed && /기가(?!\s*와이파이)/.test(raw)) r.speed = '1G';
+    if (!r.speed && /기가(?!\s*(와이파이|wifi|라이트|슬림))/i.test(raw)) r.speed = '1G';
     if (wifiField) {
       const w = String(wifiField).trim();
       if (/^(유|o|있|포함|y)/i.test(w)) r.wifi = r.wifi || '포함';
@@ -263,12 +269,19 @@
     for (let line of lines) {
       const t = line.trim();
       if (!t) continue;
-      const ci = t.search(/[:：]/);
+      const ci = t.search(/[:：;]/);
       let key = null, label = '', value = '';
       if (ci > -1) {
         label = cleanLabel(t.slice(0, ci));
         key = labelKey(label);
         value = t.slice(ci + 1).trim();
+      }
+      const numbered = /^\d+\s*[.)]/.test(t);
+      if (!key && (numbered || ci > -1) && !(pendingKey === 'memo' && !numbered)) {
+        // 모르는 항목 줄: 윗줄에 이어 붙이지 않음
+        pendingKey = null;
+        if (value) extra.push(t);
+        continue;
       }
       if (key) {
         if (fields[key] && key !== 'memo') key = key === 'tv1' ? 'tv2' : key;
@@ -323,7 +336,7 @@
     add('carrier', '통신사', carriers.length === 1 ? carriers[0] : carriers.join(' / '), { warn: cWarn, raw: raw.carrier });
 
     // 고객
-    add('name', '고객명', (f.name || '').replace(/\s/g, ''), { raw: raw.name, warn: f.name ? '' : '고객명 없음' });
+    add('name', '고객명', (f.name || '').replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/\s/g, ''), { raw: raw.name, warn: f.name ? '' : '고객명 없음' });
     const rr = rrn(f.rrn);
     add('rrn', '주민번호', rr.value, { raw: raw.rrn, warn: rr.value ? rr.warn : '주민번호 없음', sensitive: true });
     add('birth', '생년월일', rr.birth || '');
@@ -352,7 +365,8 @@
 
     // 사은품
     const gm = money(f.giftAmt);
-    const giftTo = (f.giftTo || '').trim();
+    const NONE = /^(무|없음|x|-|해당\s*없음|미지급|0)$/i;
+    let giftTo = (f.giftTo || '').trim(); if (NONE.test(giftTo)) giftTo = '';
     // 금액이 애매하면 알림(alert) 표시
     const gRaw = String(f.giftAmt || '').trim();
     let gAlert = '';
@@ -363,7 +377,7 @@
     } else if (gRaw && !/^(없음|x|-|무|해당\s*없음)$/i.test(gRaw) && /[\d일이삼사오육칠팔구십백천만원]/.test(gRaw)) gAlert = '"' + gRaw + '" — 금액을 읽지 못했어요';
     add('giftAmt', '사은품 금액', fmtMoney(gm.value), { raw: raw.giftAmt, note: gm.note, alert: gAlert, warn: gAlert || gm.warn || (!gm.value && giftTo ? '지급처는 있는데 금액 없음' : '') });
     add('giftTo', '사은품 지급처', /본사|센터/.test(giftTo) ? '본사' : /유치/.test(giftTo) ? '유치자' : giftTo, { raw: raw.giftTo });
-    let gaRaw = (f.giftAcct || '').trim();
+    let gaRaw = (f.giftAcct || '').trim(); if (NONE.test(gaRaw)) gaRaw = '';
     let gBank = '', gAcc = '', gHolder = '', gWarn = '';
     if (/상동|동일|위와|같음/.test(gaRaw)) {
       gBank = pay.bank; gAcc = pay.account; gHolder = pay.holder;
@@ -383,7 +397,7 @@
     const pr = product(prodRaw, f.wifi);
     add('speed', '인터넷 속도', pr.speed, { raw: raw.product, warn: prodRaw && !pr.speed ? '속도 인식 못함' : (prodRaw ? '' : '상품 없음') });
     add('wifi', '와이파이', pr.wifi || (prodRaw ? '미기재' : ''), { warn: prodRaw && !pr.wifi ? '와이파이 여부 확인' : '' });
-    const tv = [f.tv1, f.tv2].filter(x => x && x.trim()).join(' / ');
+    const tv = [f.tv1, f.tv2, f.tv3].filter(x => x && x.trim()).join(' / ');
     add('tv', 'TV/셋탑·기타 구성', [pr.parts.join(' + '), tv].filter(Boolean).join(' / '));
     add('extras', '추가 상품', pr.extras.join(', '));
     add('combo', '결합', [pr.combo, (f.combo || '').trim()].filter(Boolean).join(' / '), { raw: raw.combo });
@@ -844,6 +858,7 @@
   function applyJuso(j) {
     setText('c_zipcode1', j.zipNo, '우편번호');
     setText('c_address', (j.roadAddr || j.roadAddrPart1 || '').slice(0, 60), '주소(도로명)');
+    for (let k = warns.length - 1; k >= 0; k--) if (/^주소:/.test(warns[k])) warns.splice(k, 1);
   }
   async function fillZip(addr) {
     zipCands.length = 0;
@@ -915,7 +930,7 @@
     const det = v.addrDetail;
     const putDetail = () => { const e = $n('c_address_etc'); if (det && e && e.value !== det) { e.value = det; fire(e); mark(e, true); return true; } return false; };
     putDetail();
-    const ok = await waitOptions('g_code_area', 4000);
+    const ok = await waitOptions('g_code_area', 8000);
     const area = $n('g_code_area');
     if (area) {
       const o = Array.from(area.options).find(op => op.text.replace(/\s/g, '') === '전국') || Array.from(area.options).find(op => /전국/.test(op.text));
@@ -1019,7 +1034,8 @@
     const TVWORD = /스탠다드|베이직|이코노미|프라임|라이트|에센스|모든g|all|올|실속형|기본형|일반형|프리미엄|포인트|초이스|pro|pop\d+|btv|tv|티비|셋탑|스마트3|uhd|지니|ai\d|애플|사운드바|안드로이드/i;
     const tvWords = tvParts.filter(t => TVWORD.test(t));
     const kw = norm([productRaw, tvText, v.combo, v.extras, v.memo, v.tel, v.voip].join(' '));
-    const tv2Raw = ((text.match(/셋탑\s*②[^:\n]*[:：][ \t]*(.*)/) || [])[1] || '').trim();
+    const tvN = re => ((text.match(re) || [])[1] || '').trim();
+    const tv2Raw = tvN(/셋탑\s*②[^:：;\n]*[:：;][ \t]*(.*)/) || tvN(/셋탑\s*③[^:：;\n]*[:：;][ \t]*(.*)/);
     const rowsP = [];
     if (v.speed || /인터넷|기가/.test(productRaw)) rowsP.push({ kind: 'internet' });
     const isTv = tvWords.length > 0;
