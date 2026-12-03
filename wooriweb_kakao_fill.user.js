@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.2.0
+// @version      0.2.1
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -78,7 +78,7 @@
   function moneyOne(s) {
     s = String(s || '').replace(/\s|원|₩/g, '');
     if (!s) return null;
-    const m = s.match(/^(\d+(?:\.\d+)?)만(?:(\d+)천)?/);
+    const m = s.match(/(\d+(?:\.\d+)?)만(?:(\d+)천)?/);
     if (m) return Math.round(parseFloat(m[1]) * 10000 + (m[2] ? +m[2] * 1000 : 0));
     const n = s.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
     if (!n) return null;
@@ -224,7 +224,8 @@
       const q = p.match(/(cctv|씨씨티비)\s*(\d+)\s*대?/i);
       if (q) { r.extras.push('CCTV ×' + q[2]); used = true; continue; }
       const rest = p.replace(/(\d+(?:\.\d+)?)\s*(m|메가|mb|g|기가|gb)/i, '').replace(/기가\s*(와이파이|wifi)/ig, '').replace(/기가\s*인터넷|인터넷/g, '').replace(/와이파이(포함)?|wifi|단품|lg\s*소호|소호|skb|kt|lg/ig, '').trim();
-      if (rest) r.parts.push(rest);
+      if (rest && /[0-9a-z가-힣]/i.test(rest)) r.parts.push(rest.replace(/^[\s\/,+]+|[\s\/,+]+$/g, ''));
+      else if (rest) { /* 구분 기호만 남은 경우 버림 */ }
       else if (!used && !/인터넷/.test(p)) r.parts.push(p);
     }
     if (!r.speed && /기가(?!\s*와이파이)/.test(raw)) r.speed = '1G';
@@ -898,7 +899,8 @@
     const L = W.KkfLearn;
     if (L) { try { await L.ready; } catch (e) {} const v0 = {}; rows.forEach(r => { v0[r.key] = r.value; }); L.reset([v0.name, v0.payHolder, v0.giftHolder]); }
     await fillCore(rows, text, dealerValue);
-    if (!L) return;
+    const vF = {}; rows.forEach(r => { vF[r.key] = r.value; });
+    if (!L) { await finishFields(vF); return; }
     const used = await L.apply(el => { fire(el); mark(el, true); });
     used.forEach(lb => {
       filled.push(lb + '(학습)');
@@ -906,6 +908,24 @@
     });
     L.snapshot();
     if (manualDealer) L.markManual('dealer_code');
+    await finishFields(vF);
+  }
+  // 상세주소·지역은 맨 마지막에 넣고, 우리웹이 지우면 다시 넣기
+  async function finishFields(v) {
+    const det = v.addrDetail;
+    const putDetail = () => { const e = $n('c_address_etc'); if (det && e && e.value !== det) { e.value = det; fire(e); mark(e, true); return true; } return false; };
+    putDetail();
+    const ok = await waitOptions('g_code_area', 4000);
+    const area = $n('g_code_area');
+    if (area) {
+      const o = Array.from(area.options).find(op => op.text.replace(/\s/g, '') === '전국') || Array.from(area.options).find(op => /전국/.test(op.text));
+      if (o) { area.value = o.value; fire(area); mark(area, true); filled.push('지역 선택(전국)'); for (let k = warns.length - 1; k >= 0; k--) if (warns[k].startsWith('지역 선택')) warns.splice(k, 1); }
+      else needCheck('g_code_area', '지역 선택', ok ? '"전국" 항목을 못 찾음' : '지역 목록이 안 뜸 — 직접 선택');
+    }
+    for (const ms of [500, 1500]) { await sleep(ms); if (putDetail()) warns.push('상세주소: 우리웹이 지운 것을 다시 넣었어요 — 확인'); }
+    const e = $n('c_address_etc');
+    if (det && e && !e.value) needCheck('c_address_etc', '상세주소', '상세주소가 들어가지 않음 — 직접 입력: ' + det);
+    if (!det && v.addr) needCheck('c_address_etc', '상세주소', '메시지에서 상세주소를 못 나눔');
   }
 
   async function fillCore(rows, text, dealerValue) {
@@ -1028,8 +1048,6 @@
       Lr('g_code_service' + n, lb + '부가서비스', compText, ph, '상품' + n + ' 부가서비스');
     }
     if (tvParts.length && !isTv) warns.push('기타 구성 확인: ' + v.tv);
-    const area = $n('g_code_area');
-    if (area && area.options.length > 1 && area.value === '0') needCheck('g_code_area', '지역 선택', '지역 확인');
   }
 
   W.WooriwebFiller = { fillAll, dealerCandidates, filled, warns, zipCands, applyJuso };
