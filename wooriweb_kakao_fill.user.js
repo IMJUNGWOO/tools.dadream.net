@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.1.3
+// @version      0.2.0
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -419,6 +419,108 @@
   else root.KakaoParser = api;
 })(typeof window !== "undefined" ? window : this);
 
+// 학습 사전: 직원이 고친 내용을 공용 구글 시트에 기록하고, 승인된 것만 다음부터 적용
+(function () {
+  'use strict';
+  const W = window;
+  const CFG = 'https://tools.dadream.net/learn.json'; // {"url": "Apps Script 웹앱 주소"}
+  const norm = s => String(s || '').toLowerCase().replace(/\(주\)|주식회사|\s|[()\[\]·.,\-_/:：]/g, '');
+  const $n = n => document.querySelector('[name="' + n + '"]');
+  let URL_ = '', dict = [], track = [], names = [];
+
+  function jsonp(url) {
+    return new Promise((res, rej) => {
+      const cb = '__kkfLearn' + Date.now() + Math.floor(Math.random() * 1e4);
+      const s = document.createElement('script');
+      const done = () => { clearTimeout(tm); try { delete W[cb]; } catch (e) { W[cb] = undefined; } s.remove(); };
+      const tm = setTimeout(() => { done(); rej(new Error('응답 없음')); }, 10000);
+      W[cb] = d => { done(); res(d); };
+      s.onerror = () => { done(); rej(new Error('연결 실패')); };
+      s.src = url + (url.includes('?') ? '&' : '?') + 'cb=' + cb + '&t=' + Date.now();
+      document.head.appendChild(s);
+    });
+  }
+  function cacheGet() { try { return JSON.parse(localStorage.getItem('kkfLearnDict') || '[]'); } catch (e) { return []; } }
+  function cacheSet(d) { try { localStorage.setItem('kkfLearnDict', JSON.stringify(d)); } catch (e) {} }
+
+  async function load() {
+    dict = cacheGet();
+    try {
+      const r = await fetch(CFG + '?t=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) URL_ = ((await r.json()).url || '').trim();
+      if (!/^https:\/\/script\.google\.com\//.test(URL_)) { URL_ = ''; return; }
+      const d = await jsonp(URL_);
+      if (d && Array.isArray(d.items)) { dict = d.items; cacheSet(dict); }
+    } catch (e) { /* 연결이 안 되면 마지막으로 받은 사전 사용 */ }
+  }
+  const ready = load();
+
+  // 개인정보 빼기: 6자리 이상 숫자, 고객/예금주 이름
+  function clean(phrase) {
+    let p = String(phrase || '').replace(/^[^:：\n]{0,20}[:：]/, ' ').replace(/[\d*][\d*\-\s]{5,}[\d*]/g, ' ');
+    names.forEach(nm => { if (nm && nm.length >= 2) p = p.split(nm).join(' '); });
+    return p.replace(/\s+/g, ' ').trim().slice(0, 100);
+  }
+  function lookup(field, scope, phrase) {
+    const p = norm(clean(phrase)); if (!p) return null;
+    let best = null, bl = 0;
+    for (const it of dict) {
+      if (it.f !== field) continue;
+      if (it.s && norm(it.s) !== norm(scope)) continue;
+      const q = norm(it.p);
+      if (q && p.includes(q) && q.length > bl) { best = it; bl = q.length; }
+    }
+    return best ? best.v : null;
+  }
+  const selText = n => { const e = $n(n); if (!e) return ''; return e.tagName === 'SELECT' ? (e.selectedIndex > 0 && e.value !== '0' ? e.options[e.selectedIndex].text.trim() : '') : e.value; };
+
+  function reset(nameList) { track = []; names = (nameList || []).filter(Boolean); }
+  function add(name, field, scope, phrase, label) {
+    const p = clean(phrase);
+    if (p) track.push({ name, field, scope: scope || '', phrase: p, label: label || field });
+  }
+  // 승인된 사전으로 덮어쓰기. 반환: 적용한 항목 라벨들
+  async function apply(onSet) {
+    const used = [];
+    for (const t of track) {
+      const v = lookup(t.field, t.scope, t.phrase); if (!v) continue;
+      const el = $n(t.name); if (!el || el.tagName !== 'SELECT') continue;
+      const o = Array.from(el.options).find(op => norm(op.text) === norm(v));
+      if (!o) continue;
+      if (el.value !== o.value) { el.value = o.value; onSet(el); await new Promise(r => setTimeout(r, 350)); }
+      used.push(t.label);
+    }
+    return used;
+  }
+  function markManual(name) { track.forEach(t => { if (t.name === name) t.auto = ''; }); }
+  function snapshot() { track.forEach(t => { t.auto = selText(t.name); }); }
+  function changes() {
+    return track.map(t => ({ field: t.field, scope: t.scope, phrase: t.phrase, auto: t.auto || '', value: selText(t.name) }))
+      .filter(c => c.value && c.value !== c.auto);
+  }
+  function staffName() {
+    const s = Array.from(document.querySelectorAll('span')).find(e => /님$/.test(e.textContent.trim()) && /로그인/.test((e.nextElementSibling || {}).textContent || ''));
+    return s ? s.textContent.trim().replace(/님$/, '') : '';
+  }
+  let sent = false;
+  function send() {
+    if (sent || !URL_ || !track.length) return;
+    const items = changes(); if (!items.length) return;
+    sent = true;
+    const body = JSON.stringify({ user: staffName(), items });
+    try { if (navigator.sendBeacon && navigator.sendBeacon(URL_, body)) return; } catch (e) {}
+    try { fetch(URL_, { method: 'POST', mode: 'no-cors', body, keepalive: true }); } catch (e) {}
+  }
+  // 「저장하기」 누를 때 고친 내용 기록
+  document.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('span,a,button,input');
+    const t = b ? (b.textContent || b.value || '').trim() : '';
+    if (/^저장(하기)?$/.test(t)) send();
+  }, true);
+
+  W.KkfLearn = { ready, lookup, reset, add, apply, snapshot, markManual, changes, send, get count() { return dict.length; }, get on() { return !!URL_; } };
+})();
+
 // 우리웹 고객등록 자동채우기 (parser.js의 KakaoParser 사용)
 (function () {
   'use strict';
@@ -791,8 +893,22 @@
   }
 
   // ── 메인: 정리 결과를 화면에 채우기 ──
-  async function fillAll(rows, text, dealerValue) {
+  async function fillAll(rows, text, dealerValue, manualDealer) {
     filled.length = 0; warns.length = 0;
+    const L = W.KkfLearn;
+    if (L) { try { await L.ready; } catch (e) {} const v0 = {}; rows.forEach(r => { v0[r.key] = r.value; }); L.reset([v0.name, v0.payHolder, v0.giftHolder]); }
+    await fillCore(rows, text, dealerValue);
+    if (!L) return;
+    const used = await L.apply(el => { fire(el); mark(el, true); });
+    used.forEach(lb => {
+      filled.push(lb + '(학습)');
+      for (let k = warns.length - 1; k >= 0; k--) if (warns[k].startsWith(lb)) warns.splice(k, 1);
+    });
+    L.snapshot();
+    if (manualDealer) L.markManual('dealer_code');
+  }
+
+  async function fillCore(rows, text, dealerValue) {
     const v = {}; rows.forEach(r => { v[r.key] = r.value; });
     const rowWarn = {}; rows.forEach(r => { if (r.warn) rowWarn[r.key] = r.warn; });
     const productRaw = (text.match(/(?:인터넷\s*상품|^\s*\*?\s*상품)[^:\n]*[:：]\s*(.*)/m) || [])[1] || '';
@@ -806,6 +922,9 @@
     }
     if (v.addr) { setText('c_address', v.addr, '주소', rowWarn.addr); await fillZip(v.addr); }
     setText('c_address_etc', v.addrDetail, '상세주소');
+    const Lr = W.KkfLearn ? (n, f, sc, p, lb) => W.KkfLearn.add(n, f, sc, p, lb) : () => {};
+    const rawOf = k => (rows.find(r => r.key === k) || {}).raw || '';
+    Lr('c_tel2_com', '핸드폰통신사', '', rawOf('mobile') || rawOf('mobileCarrier'), '핸드폰 통신사');
     if (v.mobileCarrier && MOBILE[v.mobileCarrier]) setSelectBy('c_tel2_com', byValue(MOBILE[v.mobileCarrier]), '핸드폰 통신사');
     else if (v.mobile) needCheck('c_tel2_com', '핸드폰 통신사', '통신사 확인');
     setText('c_tel2', v.mobile, '핸드폰');
@@ -818,6 +937,7 @@
       setText('g_card_no', v.payCard, '카드번호', /\*/.test(v.payCard || '') ? '카드번호 불완전' : '');
       if (v.payExpiry) { const [mm, yy] = v.payExpiry.split('/'); setText('g_card_gigan', '20' + yy + '년 ' + mm + '월', '카드 유효기간'); }
       const payRaw = (rows.find(r => r.key === 'payMethod') || {}).raw || '';
+      Lr('g_card_idx', '카드사', '', payRaw, '카드사');
       const cc = cardCompany(payRaw.replace(/^[^:：]*[:：]/, ''));
       if (!(cc && setSelectBy('g_card_idx', byText(cc), '카드사'))) needCheck('g_card_idx', '카드사', cc ? cc + '를 목록에서 못 찾음' : '메시지에 카드사 없음 — 직접 선택');
       const holder = v.payHolder || v.name;
@@ -826,6 +946,7 @@
     } else if (v.payMethod === '계좌') {
       clickRadio('g_give_type', 'A');
       await sleep(100);
+      Lr('g_bank_idx', '납부은행', '', rawOf('payMethod'), '납부 은행');
       const bn = BANK[v.payBank];
       if (!(bn && setSelectBy('g_bank_idx', byText(bn), '납부 은행'))) needCheck('g_bank_idx', '납부 은행', '은행 확인 (' + (v.payBank || '미기재') + ')');
       setText('g_bank_no', v.payAccount, '납부 계좌');
@@ -850,6 +971,7 @@
     if (/상동|동일|납부계좌와 같은/.test(rows.find(r => r.key === 'giftBank')?.warn || '') && v.payMethod === '계좌') {
       setCheck('g_sp_bank_chk', true); filled.push('사은품계좌(위 은행과 동일)');
     } else if (v.giftAccount) {
+      Lr('g_sp_bank_idx', '사은품은행', '', rawOf('giftBank') || rawOf('giftAccount'), '사은품 은행');
       const gb = BANK[v.giftBank];
       if (!(gb && setSelectBy('g_sp_bank_idx', byText(gb), '사은품 은행'))) needCheck('g_sp_bank_idx', '사은품 은행', '은행 확인 (' + (v.giftBank || '미기재') + ')');
       setText('g_sp_bank_no', v.giftAccount, '사은품 계좌');
@@ -860,7 +982,12 @@
     buildBigo(v, { productRaw });
 
     // 거래처
+    const headerName = (text.match(/^\s*\[([^\]]+)\]/) || [])[1] || '';
+    Lr('dealer_code', '거래처', '', v.agency || headerName, '유치자(회사)');
     if (dealerValue) await chooseDealer(dealerValue, v.managerName, v.managerPhone);
+    const dEl = $n('dealer_code');
+    const dealerText = dEl && dEl.selectedIndex > 0 ? dEl.options[dEl.selectedIndex].text.trim() : '';
+    if (dealerText) Lr('g_yuchi_m_id', '담당자', dealerText, v.managerName || '담당자없음', '유치자(담당자)');
     else needCheck('dealer_code', '유치자(회사)', '거래처를 못 찾음 — 직접 선택');
 
     // 상품
@@ -889,7 +1016,17 @@
     await sleep(300);
     const d = { comp, speed: v.speed, wifi: v.wifi, kw, tvWords, tvkw: norm(tvText), tv2kw: norm(tv2Raw), tv2Words: tv2Raw.split(/\s*[+/]\s*/).filter(Boolean), oss: !!(v.oss_prev || v.oss_cancel || v.oss_addr || v.oss_prod) };
     if (!rowsP.length) needCheck('g_article2_idx1', '상품1', '상품 정보 없음');
-    for (let i = 0; i < rowsP.length && i < 5; i++) await fillProductRow(i + 1, rowsP[i], d);
+    const compText = (Object.keys(COMPANY).find(k => COMPANY[k] === comp)) || '';
+    const LBL = { internet: '인터넷', tv: 'TV', phone: '전화', cctv: 'CCTV', multi: '다셋탑' };
+    for (let i = 0; i < rowsP.length && i < 5; i++) {
+      const r = rowsP[i], n = i + 1, lb = LBL[r.kind];
+      await fillProductRow(n, r, d);
+      const ph = r.kind === 'internet' ? productRaw + ' ' + (v.wifi || '') : r.kind === 'tv' ? tvText : r.kind === 'multi' ? (tv2Raw || tvText) :
+        r.kind === 'phone' ? (r.voip ? '인터넷전화 ' : '일반전화 ') + r.text : 'CCTV ' + productRaw;
+      Lr('g_article3_idx' + n, lb + '옵션', compText, ph, '상품' + n + ' 옵션');
+      Lr('g_code_sale' + n, lb + (r.kind === 'internet' ? '진행구분' : r.kind === 'phone' ? '요금제' : '셋탑'), compText, ph, '상품' + n + (r.kind === 'internet' ? ' 진행구분' : r.kind === 'phone' ? ' 요금제/구분' : ' 셋탑'));
+      Lr('g_code_service' + n, lb + '부가서비스', compText, ph, '상품' + n + ' 부가서비스');
+    }
     if (tvParts.length && !isTv) warns.push('기타 구성 확인: ' + v.tv);
     const area = $n('g_code_area');
     if (area && area.options.length > 1 && area.value === '0') needCheck('g_code_area', '지역 선택', '지역 확인');
@@ -921,6 +1058,7 @@
   #kkf .w li{margin:2px 0 2px 16px;list-style:disc}
   #kkf .note{color:#6b7280;font-size:12px;margin-top:8px}
   #kkf .cand .b{display:block;width:100%;text-align:left;margin:4px 0}
+  #kkf .lrn{font-size:11px;color:#777;margin-top:6px}
   `;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
 
@@ -944,12 +1082,14 @@
   box.querySelector('[data-a=go]').onclick = start;
 
   function showResult() {
-    let h = `<div class="box ok">채운 항목 ${F.filled.length}개</div>`;
+    const L = window.KkfLearn, nL = F.filled.filter(x => /\(학습\)$/.test(x)).length;
+    let h = `<div class="box ok">채운 항목 ${F.filled.length}개${nL ? ` (학습 사전으로 ${nL}개)` : ''}</div>`;
     if (F.warns.length) h += `<div class="box w"><b>확인 필요 ${F.warns.length}개</b><ul>${F.warns.map(w => '<li>' + esc(w) + '</li>').join('')}</ul></div>`;
     if (F.zipCands.length) {
       h += `<div class="box w"><b>주소를 골라주세요</b> (우편번호 자동 입력)</div><div class="cand zip">` +
         F.zipCands.map((j, k) => `<button class="b" data-z="${k}">[${esc(j.zipNo)}] ${esc(j.roadAddr)}</button>`).join('') + `</div>`;
     }
+    h += `<div class="lrn">${L && L.on ? '틀린 칸을 고치고 「저장하기」를 누르면 고친 내용이 학습 기록에 올라가요.' : '학습 기능 꺼짐 (설정 전)'}</div>`;
     out.innerHTML = h;
     out.querySelectorAll('[data-z]').forEach(b => b.onclick = () => {
       F.applyJuso(F.zipCands[+b.dataset.z]);
@@ -957,27 +1097,36 @@
       F.zipCands.length = 0; showResult();
     });
   }
-  async function run(rows, text, dealerValue) {
+  async function run(rows, text, dealerValue, manual) {
     out.innerHTML = '<div class="box ok">채우는 중… (상품 목록을 불러오는 동안 잠시 기다려 주세요)</div>';
-    try { await F.fillAll(rows, text, dealerValue); }
+    try { await F.fillAll(rows, text, dealerValue, manual); }
     catch (e) { F.warns.push('오류: ' + e.message); }
     showResult();
   }
-  function start() {
+  async function start() {
     const text = ta.value.trim();
     if (!text) { out.innerHTML = '<div class="box w">메시지를 먼저 붙여넣어 주세요.</div>'; return; }
     const rows = P.parse(text);
     const v = {}; rows.forEach(r => v[r.key] = r.value);
     const header = (text.match(/^\s*\[([^\]]+)\]/) || [])[1] || '';
+    const L = window.KkfLearn;
+    if (L) {
+      try { await L.ready; } catch (e) {}
+      L.reset([v.name, v.payHolder, v.giftHolder]);
+      const lv = L.lookup('거래처', '', v.agency || header);
+      const dEl = document.querySelector('[name="dealer_code"]');
+      const lo = lv && dEl && Array.from(dEl.options).find(o => o.text.replace(/\s/g, '') === lv.replace(/\s/g, ''));
+      if (lo) return run(rows, text, lo.value);
+    }
     const cands = F.dealerCandidates([v.agency, header]);
     const best = cands[0], second = cands[1];
-    if (best && best.s >= 0.8 && (!second || best.s - second.s >= 0.08)) return run(rows, text, best.value);
+    if (best && best.s >= 0.8 && (!second || best.s - second.s >= 0.08)) return run(rows, text, best.value, false);
     // 애매하면 후보를 보여주고 고르게 하기
     const top = cands.filter(c => c.s >= 0.4).slice(0, 6);
     let h = `<div class="box w"><b>거래처를 골라주세요</b><br>메시지의 접수처: ${esc(v.agency || header || '(없음)')}</div><div class="cand">`;
     h += top.map(c => `<button class="b" data-v="${esc(c.value)}">${esc(c.text)}</button>`).join('');
     h += `<button class="b" data-v="">목록에 없음 — 나중에 직접 선택</button></div>`;
     out.innerHTML = h;
-    out.querySelectorAll('[data-v]').forEach(b => b.onclick = () => run(rows, text, b.dataset.v));
+    out.querySelectorAll('[data-v]').forEach(b => b.onclick = () => run(rows, text, b.dataset.v, true));
   }
 })();
