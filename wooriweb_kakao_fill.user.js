@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.2.3
+// @version      0.3.1
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -18,6 +18,15 @@
 
   // ── 항목 이름 사전: 위에서부터 먼저 맞는 것을 사용 ──
   const LABELS = [
+    ['giftCombo',   /사은품.*금액.*계좌/],
+    ['usimShip',    /유심\s*배송|배송\s*요청/],
+    ['limit3',      /가입\s*제한/],
+    ['auth',        /인증\s*정보/],
+    ['prevCarrier', /^전\s*통신사/],
+    ['plan',        /요금제/],
+    ['promiseM',    /선택\s*약정|약정\s*개월/],
+    ['discount',    /^할인/],
+    ['usimNo',      /유심\s*번호/],
     ['oss_prev',    /이전\s*통신사/],
     ['oss_cancel',  /해지\s*희망\s*일/],
     ['oss_addr',    /해지\s*주소/],
@@ -32,7 +41,7 @@
     ['giftAcct',    /사은품\s*계좌|사은품\s*입금/],
     ['giftTo',      /지급처/],
     ['giftAmt',     /사은품|상품권|현금/],
-    ['mobile',      /휴대폰|핸드폰|^연락처/],
+    ['mobile',      /휴대폰|핸드폰|^연락처|개통\s*(전화)?\s*번호/],
     ['pay',         /자동\s*이체|납부/],
     ['email',       /이메일|메일/],
     ['combo',       /결합/],
@@ -51,7 +60,7 @@
   const BANKS = [
     ['KB국민은행',   /국민|kb/i],
     ['신한은행',     /신한/],
-    ['우리은행',     /우리은행|^우리$/],
+    ['우리은행',     /우리은행|(^|[\s:])우리(?=[\s\d-]|$)/],
     ['하나은행',     /하나|keb/i],
     ['NH농협',       /농협|nh/i],
     ['IBK기업은행',  /기업|ibk/i],
@@ -153,6 +162,7 @@
     const m = cleaned.match(/\d[\d\-]{7,}\d/g);
     return m ? m.sort((a, b) => b.length - a.length)[0] : '';
   }
+  const REL = /남편|와이프|아내|배우자|부인|아버지|어머니|아빠|엄마|아들|딸|자녀|사위|며느리|형|누나|언니|오빠|동생|시어머니|시아버지|장모|장인/;
   function payment(s) {
     s = String(s || '').trim();
     const r = { method: '', bank: '', account: '', card: '', expiry: '', holder: '' };
@@ -168,8 +178,14 @@
     }
     r.method = '계좌';
     r.bank = bankOf(s);
-    r.account = account(s);
-    r.holder = holderOf(s, r.bank);
+    const rel = s.match(REL);
+    let s2 = s;
+    if (rel) { r.relation = rel[0]; s2 = s.replace(REL, ' '); }
+    // 예금주 생년월일 6자리 (계좌번호 뒤에 띄어 쓴 경우)
+    const bm = rel && s2.match(/([가-힣]{2,4})\s+(\d{6})\s*$/);
+    if (bm) { r.holderBirth = bm[2]; s2 = s2.replace(/\s+\d{6}\s*$/, ''); }
+    r.account = account(s2);
+    r.holder = holderOf(s2, r.bank);
     return r;
   }
   function rrn(s) {
@@ -189,6 +205,8 @@
     if (ci > -1) { const d = main.slice(ci + 1).trim(); if (d) details.unshift(d); main = main.slice(0, ci); }
     main = main.replace(/\s(지하\s*)?(\d+)\s*층\s*$/, (m0) => { details.unshift(m0.trim()); return ''; });
     main = main.replace(/(\d{2,4})\s*-\s*(\d{2,4})\s*호/g, '$1동 $2호').replace(/\.\s+/g, ' ').replace(/\s+/g, ' ').trim();
+    // "무삼지로 10604동" → "무삼지로 10 604동" (건물번호와 동이 붙은 경우: 끝 3자리를 동으로)
+    main = main.replace(/((?:로|길)\s*(?:\d+\s*번?\s*길\s*)?)(\d{1,4})(\d{3})(?=\s*동)/, '$1$2 $3');
     // 도로명+건물번호(또는 지번)까지가 검색용 주소, 그 뒤는 상세주소
     const cut = main.match(/^(.*?(?:로|길)\s*(?:\d+\s*번?\s*길\s*)?\d+(?:-\d+)?)(?![\d-])/) ||
                 main.match(/^(.*?[가-힣]+(?:동|리|가)\d*가?\s+(?:산\s*)?\d+(?:-\d+)?)(?![\d-])/);
@@ -307,6 +325,15 @@
   function parse(text, opts) {
     opts = opts || {};
     const { fields: f, raw, extra, header } = splitFields(text);
+    const title = (String(text).match(/^\s*<([^>]+)>/m) || [])[1] || '';
+    // 사은품/금액/계좌 한 줄 → 종류/금액/계좌
+    let giftType = '';
+    if (f.giftCombo) {
+      const gp = f.giftCombo.split('/').map(x => x.trim());
+      const ai = gp.findIndex(x => /\d/.test(x) && /만|원|^\d{1,3}$|,/.test(x) && !/\d{6,}/.test(x.replace(/[\s,-]/g, '')));
+      if (ai > -1) { f.giftAmt = gp[ai]; giftType = gp.slice(0, ai).join(' '); f.giftAcct = gp.slice(ai + 1).join(' '); raw.giftAmt = raw.giftCombo; raw.giftAcct = raw.giftCombo; }
+    }
+    if (!giftType && f.giftAmt && !/\d/.test(f.giftAmt)) giftType = f.giftAmt.trim();
     const out = []; // {key,label,value,warn,note,raw}
     const add = (key, label, value, extra2) => out.push(Object.assign({ key, label, value: value == null ? '' : String(value) }, extra2 || {}));
 
@@ -346,7 +373,7 @@
 
     // 휴대폰
     const mob = f.mobile || '';
-    const mobCar = mobileCarrier(mob);
+    const mobCar = mobileCarrier(mob) || mobileCarrier(f.prevCarrier || '');
     add('mobile', '휴대폰번호', phone(mob), { raw: raw.mobile, warn: phone(mob) ? '' : '휴대폰번호 없음' });
     add('mobileCarrier', '휴대폰 통신사', mobCar, { warn: phone(mob) && !mobCar ? '통신사 미기재' : '' });
     add('email', '이메일', ((f.email || '').match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/) || [''])[0], { raw: raw.email });
@@ -361,12 +388,15 @@
       add('payBank', '납부 은행', pay.bank, { warn: pay.account && !pay.bank ? '은행 확인' : '' });
       add('payAccount', '납부 계좌', pay.account, { sensitive: true });
     }
+    add('payRelation', '예금주 관계', pay.relation || '');
+    add('payHolderBirth', '예금주 생년월일', pay.holderBirth || '', { sensitive: true });
     add('payHolder', '예금주/납부자', pay.holder, { warn: f.pay && !pay.holder ? '예금주 없음 — 고객 본인인지 확인' : '' });
 
     // 사은품
     const gm = money(f.giftAmt);
     const NONE = /^(무|없음|x|-|해당\s*없음|미지급|0)$/i;
     let giftTo = (f.giftTo || '').trim(); if (NONE.test(giftTo)) giftTo = '';
+    if (!giftTo) { const gt = (Object.values(f).join(' ') + ' ' + extra.join(' ')).match(/센터|본사|유치자|자체\s*지급/); if (gt && (f.giftAmt || f.giftCombo)) giftTo = gt[0]; }
     // 금액이 애매하면 알림(alert) 표시
     const gRaw = String(f.giftAmt || '').trim();
     let gAlert = '';
@@ -376,7 +406,9 @@
       else if (gm.value > 1000000) gAlert = '"' + gRaw + '" → ' + fmtMoney(gm.value) + '원 — 100만원이 넘어요';
     } else if (gRaw && !/^(없음|x|-|무|해당\s*없음)$/i.test(gRaw) && /[\d일이삼사오육칠팔구십백천만원]/.test(gRaw)) gAlert = '"' + gRaw + '" — 금액을 읽지 못했어요';
     add('giftAmt', '사은품 금액', fmtMoney(gm.value), { raw: raw.giftAmt, note: gm.note, alert: gAlert, warn: gAlert || gm.warn || (!gm.value && giftTo ? '지급처는 있는데 금액 없음' : '') });
-    add('giftTo', '사은품 지급처', /본사|센터/.test(giftTo) ? '본사' : /유치/.test(giftTo) ? '유치자' : giftTo, { raw: raw.giftTo });
+    const giftToN = /본사|센터/.test(giftTo) ? '본사' : /유치|자체/.test(giftTo) ? '유치자' : giftTo;
+    add('giftTo', '사은품 지급처', giftToN, { raw: raw.giftTo, alert: gm.value && !/본사|유치자/.test(giftToN) ? '사은품 지급처(센터/유치자/자체지급)가 없어요 — 확인' : '' });
+    add('giftType', '사은품 종류', giftType);
     let gaRaw = (f.giftAcct || '').trim(); if (NONE.test(gaRaw)) gaRaw = '';
     let gBank = '', gAcc = '', gHolder = '', gWarn = '';
     if (/상동|동일|위와|같음/.test(gaRaw)) {
@@ -425,6 +457,30 @@
       add('oss_cancel', '[전환] 해지희망일', oss[1]);
       add('oss_addr', '[전환] 해지주소', oss[2]);
       add('oss_prod', '[전환] 해지상품', oss[3]);
+    }
+    // 유심 접수
+    const isUsim = /유심|usim/i.test(title) || !!(f.plan || f.usimShip || f.promiseM);
+    if (isUsim) {
+      let uc = '';
+      const tc = carrierOf(title.replace(/유심|usim|개통|접수|양식/ig, ' '));
+      if (/sk/i.test(title) && !/skb|브로드/i.test(title)) uc = 'SKT';
+      else if (tc.length === 1) uc = tc[0];
+      if (!uc) { const cc = carrierOf(String(f.combo || '').replace(/skb|브로드/ig, '')); if (cc.length === 1) uc = cc[0]; }
+      if (!uc) { const pl = String(f.plan || ''); if (/라이트|베스트|zem|t\s*플랜|0\s*청년/i.test(pl)) uc = 'SKT'; else if (/베이직|요고|슬림|스페셜/i.test(pl)) uc = 'KT'; else if (/lte|5g\s*시그니처|너겟|유쓰/i.test(pl)) uc = 'LG U+'; }
+      if (uc === 'SK(구분 필요)' || uc === 'SK브로드밴드') uc = 'SKT';
+      add('usim', '유심 접수', 'Y');
+      add('usimCarrier', '유심 통신사', uc, { warn: uc ? '' : '유심 통신사 확인' });
+      add('plan', '요금제', (f.plan || '').trim(), { warn: f.plan ? '' : '요금제 없음' });
+      const pm = String(f.promiseM || '').match(/24|12/);
+      add('promiseM', '선택약정', pm ? pm[0] + '개월' : '', { warn: pm ? '' : '약정 개월 확인' });
+      add('discount', '할인', (f.discount || '').trim());
+      add('limit3', '3사 가입제한 해제', (f.limit3 || '').trim());
+      add('auth', '인증정보', (f.auth || '').trim());
+      const ship = (f.usimShip || '').trim();
+      const looksAddr = /[가-힣]+(로|길|동|구|시|군)\s*\d|[가-힣]+(시|구|군)\s/.test(ship);
+      add('usimNo', '유심번호', (f.usimNo || '').trim() || (ship && !looksAddr ? ship : ''));
+      add('usimShipAddr', '유심 배송지', looksAddr ? ship : '');
+      out.forEach(o => { if (o.key === 'carrier' || o.key === 'speed' || o.key === 'wifi') o.warn = ''; });
     }
     return out;
   }
@@ -861,6 +917,18 @@
     setText('c_address', (j.roadAddr || j.roadAddrPart1 || '').slice(0, 60), '주소(도로명)');
     for (let k = warns.length - 1; k >= 0; k--) if (/^주소:/.test(warns[k])) warns.splice(k, 1);
   }
+  function exactJuso(list, q) {
+    const s = String(q).replace(/\s+/g, '');
+    const m = s.match(/([가-힣A-Za-z0-9]+?(?:로|길)(?:\d+번?길)?)(\d+)(?:-(\d+))?$/);
+    if (!m) return null;
+    const rn = m[1], mn = +m[2], sn = +(m[3] || 0);
+    const hit = list.filter(j => { const r = String(j.rn || '').replace(/\s+/g, ''); return r && rn.endsWith(r) && +j.buldMnnm === mn && +(j.buldSlno || 0) === sn; });
+    const area = s.slice(0, s.length - m[0].length) + m[1];
+    const hit2 = hit.filter(j => !area || [j.siNm, j.sggNm, j.emdNm].some(x => x && area.includes(String(x).replace(/(특별시|광역시|특별자치시|특별자치도|도)$/, '').slice(0, 2))));
+    const h = hit2.length ? hit2 : hit;
+    if (h.length && new Set(h.map(j => j.zipNo)).size === 1) return h[0];
+    return null;
+  }
   async function fillZip(addr) {
     zipCands.length = 0;
     const base = String(addr || '').replace(/\(.*?\)/g, ' ').replace(/[%=><\[\]{}"'`;|]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -874,6 +942,9 @@
         if (!list.length) continue;
         const zips = new Set(list.map(j => j.zipNo));
         if (list.length === 1 || (zips.size === 1 && list.length <= 3)) { applyJuso(list[0]); return; }
+        // 도로명+건물번호가 똑같은 결과가 있으면 그걸로
+        const ex = exactJuso(list, k);
+        if (ex) { applyJuso(ex); return; }
         zipCands.push(...list.slice(0, 8));
         needCheck('c_zipcode1', '우편번호', '주소 후보가 여러 개 — 오른쪽 목록에서 골라주세요');
         return;
@@ -885,6 +956,100 @@
   }
 
   // ── 기타 내용 ──
+  // ── 유심 ──
+  const USIM_COMPANY = { 'SKT': '8', 'KT': '12', 'LG U+': '13' };
+  const SKT_TIER = [
+    [/베스트\s*(89|99|109|pro|max)/i, 89], [/라이트\s*59.*(50|75)\s*g/i, 69], [/라이트\s*(69|79)/, 69],
+    [/퍼펙트/, 50], [/라이트\s*59/, 50], [/zem\s*플?랜?\s*베스트/i, 43], [/라이트\s*(39|45|49|55)/, 43],
+    [/세이브|zem\s*플?랜?\s*스마트/i, 33]];
+  const choices = [];
+  function recentKey(v) { const s = (v.name || '') + '|' + (v.birth || ''); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return 'k' + (h >>> 0).toString(36); }
+  function recentGet() { try { const a = JSON.parse(localStorage.getItem('kkfRecent') || '[]'); const day = new Date().toDateString(); return a.filter(x => x.d === day); } catch (e) { return []; } }
+  function recentAdd(v, comp) {
+    if (!v.name || !comp) return;
+    try { const a = recentGet().filter(x => x.h !== recentKey(v)); a.push({ h: recentKey(v), c: comp, d: new Date().toDateString() }); localStorage.setItem('kkfRecent', JSON.stringify(a.slice(-200))); } catch (e) {}
+  }
+  // KT 무선 통합 요금제 정책군 (26.9.1~, 일반 기준). 0 = 37K 미만
+  function ktTier(p) {
+    let m;
+    if (/초이스\s*더블/.test(p)) return 120;
+    if ((m = p.match(/초이스\s*(130|110|90)/))) return { 130: 120, 110: 110, 90: 90 }[m[1]];
+    if ((m = p.match(/베이직\s*(\d+(?:\.\d+)?)\s*(gb|g|mb|m)?(?![\d.])/i))) {
+      const n = m[1], u = (m[2] || '').toLowerCase();
+      if (/^m/.test(u) || n === '600') return 0;
+      const T = { '100': 100, '80': 69, '110': 69, '90': 61, '70': 61, '50': 61, '30': 61, '21': 55, '14': 55, '10': 37, '7': 37, '4': 37, '1.4': 0 };
+      if (n in T) return T[n];
+    }
+    if ((m = p.match(/키즈\s*(\d+)/))) return { '38': 61, '28': 37 }[m[1]] || 0;
+    if ((m = p.match(/웰컴\s*(\d)/))) return { '5': 69, '3': 55, '1': 37 }[m[1]];
+    if (/음성\s*\d/.test(p)) return 0;
+    return undefined;
+  }
+  function tierOf(plan, carrier) {
+    const p = String(plan || '');
+    if (carrier === 'SKT') { const t = SKT_TIER.find(([re]) => re.test(p.replace(/\s+/g, ' '))); if (t) return { n: t[1], by: '요금제 이름' }; }
+    if (carrier === 'KT') { const n = ktTier(p); if (n === 0) return { n: 0, by: '요금제 이름', below: true }; if (n) return { n, by: '요금제 이름' }; }
+    const k = p.match(/(\d{2,3}(?:\.\d)?)\s*k/i) || p.match(/(\d{2,3}),?\d{3}\s*원/);
+    if (k) return { n: parseFloat(k[1]), by: '금액' };
+    return null;
+  }
+  async function fillUsim(v, Lr) {
+    const uc = v.usimCarrier, comp = USIM_COMPANY[uc];
+    if (!comp) { needCheck('g_article1_idx', '회사 선택', '유심 통신사 확인'); return; }
+    setSelectBy('g_article1_idx', byValue(comp), '회사 선택(USIM_' + (uc === 'LG U+' ? 'LGU' : uc) + ')');
+    setSelectBy('g_article_set', byValue('A'), '결합 구성(단독)');
+    await sleep(300);
+    const p2 = 'g_article2_idx1', p3 = 'g_article3_idx1', sb = 'g_code_sale1', sv = 'g_code_service1';
+    await waitOptions(p2, 5000);
+    // 요금 구간: 맞는 구간이 없으면 바로 아래 구간
+    const t = tierOf(v.plan, uc);
+    const tiers = optList(p2).map(o => ({ o, n: parseFloat((o.text.match(/(\d+(?:\.\d+)?)\s*k/i) || [])[1]) })).filter(x => !isNaN(x.n)).sort((a, b) => a.n - b.n);
+    let pick = null;
+    if (t) for (const x of tiers) if (x.n <= t.n) pick = x;
+    if (t && t.below) needCheck(p2, '상품1 요금구간', '37K 미만 요금제 (' + v.plan + ') — 직접 선택');
+    else if (pick) pickOpt(p2, pick.o, '상품1 요금구간', pick.n !== t.n && t.by === '금액' ? t.n + 'k → 아래 구간 ' + pick.o.text.trim() + ' 선택' : '');
+    else needCheck(p2, '상품1 요금구간', '요금제 확인 (' + (v.plan || '없음') + ')');
+    await waitOptions(p3, 4000); await sleep(150);
+    const want = /선납/.test((v.plan || '') + ' ' + (v.memo || '') + ' ' + (v.discount || '')) ? '유심선납' : '유심후납';
+    if (!pickOpt(p3, optList(p3).find(o => norm(o.text) === want), '상품1 옵션(' + want + ')')) needCheck(p3, '상품1 옵션', want + ' 항목 없음');
+    await waitOptions('g_code_promise1', 3000);
+    const pm = v.promiseM || '';
+    if (!(pm && setSelectBy('g_code_promise1', textHas(new RegExp('^' + pm.replace('개월', '') + '\\s*개월')), '약정(' + pm + ')'))) needCheck('g_code_promise1', '약정', '약정 개월 확인');
+    // 셋탑 칸(동판/결합 구분)·부가서비스: 직원 선택
+    const recent = recentGet().find(x => x.h === recentKey(v));
+    if (uc === 'SKT') {
+      const rec = recent && recent.c === '1' ? 'B동판' : '';
+      choices.push({ name: sb, label: '결합 구분', rec, why: rec ? '오늘 이 PC에서 같은 고객의 SKB 유선을 넣었어요' : '' });
+      needCheck(sb, '상품1 결합 구분', 'B동판/미결합/T동판 — 오른쪽 버튼으로 선택');
+      onlyNone(sv, '상품1 부가서비스');
+    } else if (uc === 'KT') {
+      choices.push({ name: sb, label: '결합 구분', rec: '', why: '' });
+      choices.push({ name: sv, label: '부가서비스', rec: '', why: '' });
+      choices.push({ name: p3, label: '옵션 (인터넷 동시접수: UI, 인터넷+TV: UIT)', rec: '', why: '' });
+      needCheck(sb, '상품1 결합 구분', '오른쪽 버튼으로 선택');
+      needCheck(sv, '상품1 부가서비스', '오른쪽 버튼으로 선택');
+    } else { onlyNone(sb, '상품1 셋탑'); onlyNone(sv, '상품1 부가서비스'); }
+    Lr(p2, '유심요금구간', uc, v.plan, '상품1 요금구간');
+    Lr(sb, '유심결합구분', uc, v.combo || '결합없음', '상품1 결합 구분');
+  }
+  function buildUsimBigo(v) {
+    const el = $n('g_bigo'); if (!el) return;
+    const L = [];
+    if (v.usimNo) L.push('ㅁ 유심번호 : ' + v.usimNo);
+    L.push('ㅁ 진행 통신사 : ' + (v.usimCarrier || '') + ' 유심');
+    L.push('ㅁ 요금제 : ' + (v.plan || ''));
+    L.push('ㅁ 선택약정 : ' + (v.promiseM || ''));
+    L.push('ㅁ 결합 : ' + (v.combo || ''));
+    if (v.discount) L.push('ㅁ 할인 : ' + v.discount);
+    L.push('ㅁ 사은품 : ' + (v.giftAmt ? [v.giftType, v.giftAmt + '원', '(' + (v.giftTo || '지급처 미기재') + ')'].filter(Boolean).join(' ') : ''));
+    L.push('ㅁ 3사 가입제한 해제 : ' + (v.limit3 || ''));
+    L.push('ㅁ 인증정보 : ' + (v.auth || ''));
+    if (v.usimShipAddr) L.push('ㅁ 유심 배송지 : ' + v.usimShipAddr);
+    if (v.managerName || v.managerPhone) L.push('ㅁ 접수 담당자 : ' + [v.managerName, v.managerPhone].filter(Boolean).join(' '));
+    if (v.memo) L.push('ㅁ 기타 메모 : ' + v.memo);
+    el.value = L.join('\n'); fire(el); mark(el, true); filled.push('기타 내용');
+  }
+
   function buildBigo(v, raw) {
     const el = $n('g_bigo'); if (!el) return;
     let t = el.value || '';
@@ -911,7 +1076,7 @@
 
   // ── 메인: 정리 결과를 화면에 채우기 ──
   async function fillAll(rows, text, dealerValue, manualDealer) {
-    filled.length = 0; warns.length = 0; alerts.length = 0;
+    filled.length = 0; warns.length = 0; alerts.length = 0; choices.length = 0;
     const L = W.KkfLearn;
     if (L) { try { await L.ready; } catch (e) {} const v0 = {}; rows.forEach(r => { v0[r.key] = r.value; }); L.reset([v0.name, v0.payHolder, v0.giftHolder]); }
     await fillCore(rows, text, dealerValue);
@@ -1013,6 +1178,12 @@
         const holder = v.payHolder || v.name;
         setText('g_bank_name', holder, '예금주', v.payHolder ? '' : '예금주가 없어 고객 본인으로 채움');
         if (holder === v.name) { setText('g_bank_relation', '본인', '고객과 관계'); setCheck('g_info_chk', true); }
+      else if (v.payHolder) {
+        if (v.payRelation) setText('g_bank_relation', v.payRelation, '고객과 관계', '관계 확인');
+        else needCheck('g_bank_relation', '고객과 관계', '예금주가 고객과 다름 — 관계 입력');
+        if (v.payHolderBirth) setText('g_bank_jumin1', v.payHolderBirth, '예금주 생년월일', '확인');
+        alertLater('예금주가 고객과 다른 사람이에요 (' + v.payHolder + (v.payRelation ? ', ' + v.payRelation : '') + ') — 관계 확인');
+      }
       } else {
         needCheck('g_bank_no', '납부 정보', '납부 정보 없음');
       }
@@ -1026,7 +1197,9 @@
         if (!v.giftAmt) needCheck('g_sp_price', '사은품 금액', gRow.alert);
         alertLater('사은품 금액 확인: ' + gRow.alert);
       }
-      if (v.giftTo === '유치자') setSelectBy('g_sp_give_type', byValue('A'), '사은품 지급처');
+      const gtRow = rows.find(r => r.key === 'giftTo');
+    if (gtRow && gtRow.alert) alertLater(gtRow.alert);
+    if (v.giftTo === '유치자') setSelectBy('g_sp_give_type', byValue('A'), '사은품 지급처');
       else if (v.giftTo === '본사') setSelectBy('g_sp_give_type', byValue('B'), '사은품 지급처');
       else if (v.giftAmt) needCheck('g_sp_give_type', '사은품 지급처', '지급처 확인');
       if (!v.giftAmt && v.giftTo) needCheck('g_sp_price', '사은품 금액', '지급처는 있는데 금액 없음');
@@ -1043,7 +1216,7 @@
 
     // 기타 내용(상품 채우기 전에 먼저)
     try {
-      buildBigo(v, { productRaw });
+      if (v.usim === 'Y') buildUsimBigo(v); else buildBigo(v, { productRaw });
     } catch (e) { warns.push('기타 내용 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
 
     // 거래처
@@ -1059,7 +1232,9 @@
 
     // 상품
     try {
+      if (v.usim === 'Y') { await fillUsim(v, Lr); return; }
       const comp = COMPANY[v.carrier];
+      recentAdd(v, comp);
       if (!comp) { needCheck('g_article1_idx', '회사 선택', '통신사 확인 (' + (v.carrier || '미기재') + ')'); return; }
       setSelectBy('g_article1_idx', byValue(comp), '회사 선택');
       const tvText = v.tv || '';
@@ -1100,7 +1275,13 @@
     } catch (e) { warns.push('상품 입력 중 오류: ' + e.message + ' — 이 부분만 직접 확인'); }
   }
 
-  W.WooriwebFiller = { fillAll, dealerCandidates, setDealer, filled, warns, zipCands, applyJuso };
+  function choose(name, value) {
+    const el = $n(name); if (!el) return;
+    el.value = value; fire(el); mark(el, true);
+    const c = choices.find(x => x.name === name);
+    if (c) for (let k = warns.length - 1; k >= 0; k--) if (warns[k].includes(c.label)) warns.splice(k, 1);
+  }
+  W.WooriwebFiller = { fillAll, dealerCandidates, setDealer, choose, choices, filled, warns, zipCands, applyJuso };
 })();
 
 // 화면 오른쪽 패널
@@ -1126,6 +1307,7 @@
   #kkf .w li{margin:2px 0 2px 16px;list-style:disc}
   #kkf .note{color:#6b7280;font-size:12px;margin-top:8px}
   #kkf .cand .b{display:block;width:100%;text-align:left;margin:4px 0}
+  #kkf .cand.ch .b{display:inline-block;width:auto;margin:3px 4px 3px 0}#kkf .cand .b.on{background:#34a853;color:#fff}
   #kkf .lrn{font-size:11px;color:#777;margin-top:6px}
   `;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
@@ -1157,6 +1339,14 @@
       h += `<div class="box w"><b>주소를 골라주세요</b> (우편번호 자동 입력)</div><div class="cand zip">` +
         F.zipCands.map((j, k) => `<button class="b" data-z="${k}">[${esc(j.zipNo)}] ${esc(j.roadAddr)}</button>`).join('') + `</div>`;
     }
+    (F.choices || []).forEach((c, ci) => {
+      const el = document.querySelector('[name="' + c.name + '"]'); if (!el) return;
+      const opts = Array.from(el.options).filter(o => o.value && o.value !== '0' && !/숨김|단종/.test(o.text));
+      if (!opts.length) return;
+      const cur = el.selectedIndex > 0 ? el.options[el.selectedIndex].text.trim() : '';
+      h += `<div class="box ${cur ? 'ok' : 'w'}"><b>${esc(c.label)}</b> ${cur ? '→ ' + esc(cur) : '— 골라주세요'}${c.why ? '<br><span class="lrn">★ ' + esc(c.why) + '</span>' : ''}</div><div class="cand ch">` +
+        opts.map(o => `<button class="b${o.text.trim() === cur ? ' on' : ''}" data-c="${ci}" data-cv="${esc(o.value)}">${o.text.trim() === c.rec ? '★ ' : ''}${esc(o.text.trim())}</button>`).join('') + `</div>`;
+    });
     if (dealerCands) {
       h += `<div class="box w"><b>거래처를 골라주세요</b> (나머지는 이미 채웠어요)<br>메시지의 접수처: ${esc(dealerMsg)}</div><div class="cand dl">` +
         dealerCands.map(c => `<button class="b" data-v="${esc(c.value)}">${esc(c.text)}</button>`).join('') +
@@ -1169,6 +1359,7 @@
       await F.setDealer(b.dataset.v);
       dealerCands = null; showResult();
     });
+    out.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { F.choose(F.choices[+b.dataset.c].name, b.dataset.cv); showResult(); });
     out.querySelectorAll('[data-z]').forEach(b => b.onclick = () => {
       F.applyJuso(F.zipCands[+b.dataset.z]);
       F.warns.splice(0, F.warns.length, ...F.warns.filter(w => !/^우편번호/.test(w)));
