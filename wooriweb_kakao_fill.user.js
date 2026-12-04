@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.6.5
+// @version      0.6.6
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -13,6 +13,7 @@
 // @match        https://online.kt.com/itg/simple/simpleCustomerInfoPop.do*
 // @match        https://online.kt.com/api-client-info/auth-edge/*
 // @match        https://nice.checkplus.co.kr/cert/*
+// @match        https://workline.kr/*
 // @updateURL    https://tools.dadream.net/wooriweb_kakao_fill.user.js
 // @downloadURL  https://tools.dadream.net/wooriweb_kakao_fill.user.js
 // @grant        none
@@ -1411,6 +1412,7 @@
   'use strict';
   const W = window;
   const KT_WOORI_URL = 'https://online.kt.com/itg/simple/simpleCustomerInfoPop.do?prdcId=5EBCA846-3409-4AC6-8E49-674F1D57B78E';   // 우리정보 전용 KT 간편 신청서
+  const WL_URL = 'https://workline.kr/#customer-individual?view=register';   // 우리정보 고객관리시스템 접수등록 (상부점 전송)
   const LGU_URL = 'https://hcoc.uplus.co.kr/service/main?menuId=HOME_NEW';
   const SKB_URL = 'https://yes.skbroadband.com/normal.do?serviceId=S_DUMY0001&viewId=V_COMM0065';
   // 우리웹 상부점 → SKB 유치대리점 코드 (중부(스마일)은 제외)
@@ -1489,6 +1491,59 @@
       if (e.origin !== 'https://online.kt.com' || !e.data || e.data.kkf !== 'need-kt-cust') return;
       e.source.postMessage({ kkf: 'kt-cust', cust: ktCust() }, e.origin);
     });
+    // 우리정보 고객관리시스템(workline.kr) 탭이 요청하면 접수등록용 고객정보를 브라우저 안에서만 넘김 (KT + 상부점 우리정보일 때만)
+    const isKtWoori = () => {
+      const comp = document.querySelector('[name="g_article1_idx"]');
+      const ct = comp && comp.selectedIndex > -1 ? comp.options[comp.selectedIndex].text : '';
+      return /^\s*kt\s*$/i.test(ct) && /^우리정보$/.test(norm(selText('g_trans_out_dealer')));
+    };
+    async function wlCust() {
+      const l = lguCust();
+      const cur = (location.search.match(/g_goods_idx=(\d+)/) || [])[1] || '';
+      const cell = td => { const s = td && td.querySelector('[title]'); return ((s && s.getAttribute('title')) || (td ? td.textContent : '') || '').trim(); };
+      const rows = [];
+      document.querySelectorAll('table').forEach(t => {
+        if (t.querySelector('table')) return;
+        const head = Array.from(t.querySelectorAll('tr:first-child th')).map(th => th.textContent.replace(/\s/g, ''));
+        const ci = head.indexOf('통신사'), pi = head.indexOf('상품명'), oi = head.indexOf('옵션'), si = head.indexOf('셋탑박스');
+        if (pi < 0 || oi < 0) return;
+        Array.from(t.querySelectorAll('tr')).slice(1).forEach(tr => {
+          const td = tr.querySelectorAll('td'); if (td.length < head.length) return;
+          const a = tr.querySelector('a[href*="g_goods_idx="]');
+          rows.push({ com: ci > -1 ? cell(td[ci]) : '', prod: cell(td[pi]), opt: cell(td[oi]), settop: si > -1 ? cell(td[si]) : '', service: null,
+            idx: a ? ((a.getAttribute('href').match(/g_goods_idx=(\d+)/) || [])[1] || '') : '', href: a ? a.href : '' });
+        });
+      });
+      let list = rows.filter(r => /^\s*kt\s*$/i.test(r.com));
+      if (!list.length) list = [{ com: 'KT', prod: selText('g_article2_idx'), opt: selText('g_article3_idx'), settop: selText('g_code_sale'), service: null, idx: cur, href: '' }];
+      // 부가서비스(와이파이 등)는 목록 표에 없어서: 지금 화면 상품은 화면에서, 다른 상품은 그 상품 화면을 읽어 옴
+      await Promise.all(list.map(async r => {
+        if (!r.idx || r.idx === cur) { r.service = selText('g_code_service'); return; }
+        if (!r.href || !/인터넷/.test(r.prod) || /전화/.test(r.prod)) return;
+        try {
+          const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 4000);
+          const res = await fetch(r.href, { credentials: 'include', signal: ac.signal }); clearTimeout(tm);
+          const doc = new DOMParser().parseFromString(new TextDecoder(document.characterSet || 'euc-kr').decode(await res.arrayBuffer()), 'text/html');
+          const o = doc.querySelector('[name="g_code_service"] option[selected]');
+          if (o && o.value !== '0') r.service = o.textContent.trim();
+        } catch (e) {}
+      }));
+      const ctype = (document.querySelector('[name="c_type"]:checked') || {}).value || '';
+      const memo = document.querySelector('textarea[name="g_bigo"]');
+      return {
+        key: cur, name: l.name, personal: !ctype || ctype === 'A', j1: l.j1, j2: l.j2, zip: l.zip, addr: [l.addr, l.detail].filter(Boolean).join(' '),
+        phone: l.phone, com: l.com, email: val('c_email'), date: val('g_date_yuchi'),
+        pay: l.pay, bank: l.bank, bankNo: val('g_bank_no'), card: l.card, cardNo: val('g_card_no'), cardMMYY: l.cardMMYY, cardName: val('g_card_name'),
+        gBank: selText('g_sp_bank_idx'), gNo: val('g_sp_bank_no'), gName: val('g_sp_bank_name'),
+        memo: memo ? memo.value.trim() : '',
+        rows: list.map(r => ({ prod: r.prod, opt: r.opt, settop: r.settop, service: r.service })),
+      };
+    }
+    W.addEventListener('message', e => {
+      if (e.origin !== 'https://workline.kr' || !e.data || e.data.kkf !== 'need-wl-cust' || !isKtWoori()) return;
+      const src = e.source, org = e.origin;
+      wlCust().then(cust => { try { src.postMessage({ kkf: 'wl-cust', cust }, org); } catch (x) {} });
+    });
     // SKB 탭이 요청하면 본인인증용 고객정보를 브라우저 안에서만 넘김 (주소창에 싣지 않음)
     W.addEventListener('message', e => {
       if (e.origin !== 'https://yes.skbroadband.com' || !e.data || e.data.kkf !== 'need-cust') return;
@@ -1519,6 +1574,11 @@
         if (/^힘콤$/.test(norm(st))) { W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu'); return; }
         if (/^두웰$/.test(norm(st))) { alert(TAG + ' 두웰은 아직 U+ 홈 청약 시스템에 전송대리점 선택이 없어요.'); return; }
         alert(TAG + ' LG U+는 상부점이 힘콤일 때만 보낼 수 있어요. (현재: ' + (st || '없음') + ')'); return;
+      }
+      if (kind === 'reg' && /^\s*kt\s*$/i.test(ct)) {
+        // KT → 상부점 우리정보의 고객관리시스템 접수등록. 이미 열려 있으면 새 고객으로 바꾸라고 알림
+        if (/^우리정보$/.test(norm(st))) { const w = W.open(WL_URL, 'kkf_wl'); setTimeout(() => { try { w.postMessage({ kkf: 'wl-new' }, 'https://workline.kr'); } catch (x) {} }, 700); return; }
+        alert(TAG + ' KT는 아직 상부점 "우리정보"만 보낼 수 있어요. (현재: ' + (st || '없음') + ')'); return;
       }
       if (kind === 'reg') { alert(TAG + ' ' + (ct.trim() || '이 통신사') + '의 상부 고객등록 화면은 아직 준비 중이에요.\n(인증 화면은 「인증 전송」 버튼을 눌러주세요)'); return; }
       if (/^\s*kt\s*$/i.test(ct)) {
@@ -2100,4 +2160,246 @@
   let asks = 0;
   const ask = setInterval(() => { if (c || ++asks > 60) return clearInterval(ask); try { W.opener.postMessage({ kkf: 'need-kt-cust' }, '*'); } catch (e) {} }, 1000);
   setInterval(() => { if (document.body && !$('kkf-kt')) { document.body.appendChild(box); draw(); } try { tick(); } catch (e) { say('⚠ 오류: ' + e.message); step = 9; } }, 500);
+})();
+
+// ── 우리웹 → 우리정보 고객관리시스템(workline.kr) 접수등록 자동입력 (KT, 「상부점 전송」) ──
+// 로그인, 이미징처리, 전화 상품, 첨부 파일, 「저장하기」는 직원이 직접
+(function () {
+  'use strict';
+  const W = window;
+  if (location.hostname !== 'workline.kr') return;
+  // 우리웹의 「상부점 전송」으로 연 창에서만 동작 (창 이름으로 구분 — 주소에는 아무것도 싣지 않음)
+  try { if (W.name === 'kkf_wl') sessionStorage.setItem('kkfWl', '1'); } catch (e) {}
+  let on = W.name === 'kkf_wl'; try { on = on || sessionStorage.getItem('kkfWl') === '1'; } catch (e) {}
+  if (!on || !W.opener) return;
+  const FROM = /^https?:\/\/(www\.)?dadream\.net$/;
+  const REG = 'customer-individual?view=register';
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const nz = s => String(s || '').replace(/\s/g, '');
+  const esc = s => String(s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
+
+  // 안내 상자
+  const box = document.createElement('div');
+  box.id = 'kkf-wl';
+  box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483000;width:330px;max-height:70vh;overflow:auto;background:#fff;border:2px solid #2f6fed;border-radius:12px;padding:10px 12px;font:13px/1.55 "Malgun Gothic",sans-serif;color:#222;box-shadow:0 4px 14px rgba(0,0,0,.25)';
+  let head = '우리웹 고객정보 받는 중…'; const okL = [], todo = [];
+  const draw = () => {
+    box.innerHTML = '<b>우리웹 자동입력 (상부점 전송)</b><br>' + head
+      + (okL.length ? '<div style="color:#1a7f37;margin-top:4px">채움: ' + okL.map(esc).join(', ') + '</div>' : '')
+      + (todo.length ? '<div style="color:#c00;margin-top:4px"><b>직접 확인</b><br>· ' + todo.map(esc).join('<br>· ') + '</div>' : '')
+      + '<div style="color:#777;font-size:11px;margin-top:4px">이미징처리, 첨부 파일, 「저장하기」는 직접 해주세요.</div>';
+    if (document.body && !box.parentNode) document.body.appendChild(box);
+  };
+  draw();
+
+  // React 화면이라 값을 넣은 뒤 화면이 알아차리도록 알려줘야 함
+  const q = n => document.querySelector('form [name="' + n + '"]');
+  const setIn = (el, v) => {
+    if (!el || v === undefined || v === null || v === '') return false;
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, String(v));
+    el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  };
+  const put = (n, v) => setIn(q(n), v);
+  const setSel = (el, pred) => {
+    if (!el) return false;
+    const o = Array.from(el.options).find(o => o.value !== '' && pred(o.text.trim(), o.value));
+    if (!o) return false;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, o.value);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  };
+  const star = t => /★/.test(t);
+  const check = n => { const el = q(n); if (el && !el.checked) el.click(); return !!(el && el.checked); };
+  const radio = (n, v) => { const el = document.querySelector('form [name="' + n + '"][value="' + v + '"]'); if (el && !el.checked) el.click(); return !!el; };
+  const waitFor = async (fn, ms) => { const end = Date.now() + (ms || 6000); for (;;) { const r = fn(); if (r) return r; if (Date.now() > end) return null; await sleep(200); } };
+  const hasOpts = el => el && Array.from(el.options).some(o => o.value !== '');
+  const tel = d => { d = String(d || '').replace(/\D/g, ''); return d.length === 11 ? d.replace(/(\d{3})(\d{4})(\d{4})/, '$1-$2-$3') : d.length === 10 ? d.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3') : d; };
+
+  // 은행·카드사 이름 맞추기 (이름이 조금 달라도 하나로 좁혀질 때만 고름)
+  const ALIAS = [[/국민|kb/i, 'kb국민'], [/비씨|bc/i, '비씨'], [/하나|keb|외환/i, '하나'], [/대구|im뱅크|아이엠/i, '대구'], [/nh|농협/i, '농협']];
+  const core = s => nz(s).toLowerCase().replace(/은행|카드|\(.*?\)/g, '');
+  function pickName(el, name, kind) {
+    if (!el || !name) return false;
+    const n = nz(name).toLowerCase(), c = core(name);
+    if (setSel(el, t => nz(t).toLowerCase() === n)) return true;
+    const opts = Array.from(el.options).filter(o => o.value !== '');
+    const al = ALIAS.find(([re]) => re.test(name));
+    let hit = opts.filter(o => { const t = nz(o.text).toLowerCase(); return (c && (core(o.text) === c || t.includes(c))) || (al && al[0].test(o.text)); });
+    if (hit.length > 1) { const k = hit.filter(o => o.text.includes(kind)); if (k.length) hit = k; }
+    if (hit.length > 1) { const k = hit.filter(o => core(o.text) === c); if (k.length) hit = k; }
+    if (hit.length !== 1) return false;
+    return setSel(el, (t, v) => v === hit[0].value);
+  }
+
+  // ── 상품 맞추기 ──
+  const speedOf = s => { const m = nz(s).match(/(\d+(?:\.\d+)?)(M|G)/i); return m ? m[1] + m[2].toUpperCase() : ''; };
+  const gradeOf = s => nz(s).replace(/↑/g, '').replace(/^\((추단|추셋|단독)\)/, '').replace(/^TV/i, '').replace(/\(\+.*$/, '');
+  const SETTOP = [[/지니A2.*케어/i, '지니A2_케어형'], [/지니A2.*단독/i, '지니A2_단독형'], [/지니4.*화이트/i, '지니4_릴리화이트'], [/지니2A/i, '지니2A'], [/사운드바.*화이트/i, '사운드바_화이트']];
+  function plan(c) {
+    const rows = (c.rows || []).filter(r => r.prod);
+    const net = rows.filter(r => /인터넷/.test(r.prod) && !/전화/.test(r.prod));
+    const tv = rows.filter(r => /^tv$/i.test(nz(r.prod)));
+    const add = rows.filter(r => /다셋탑|추가셋탑/.test(r.prod) || /^\((추셋|추단)\)/.test(nz(r.opt)));
+    const ph = rows.filter(r => /전화/.test(r.prod));
+    const lines = [];
+    if (net[0]) lines.push({ kind: 'net', r: net[0] });
+    tv.filter(r => !add.includes(r)).forEach((r, i) => lines.push({ kind: i === 0 ? 'tv' : 'add', r }));
+    add.forEach(r => lines.push({ kind: 'add', r }));
+    ph.forEach(r => lines.push({ kind: 'phone', r }));
+    const hasNet = !!net[0], hasTv = lines.some(x => x.kind === 'tv');
+    const extra = Math.max(0, lines.length - (hasNet && hasTv ? 2 : 1));
+    return { lines, speed: hasNet ? speedOf(net[0].opt) : '', setText: (hasNet && hasTv ? 'DPS' : '단독') + (extra ? '+' + Math.min(extra, 3) : ''), over: extra > 3 };
+  }
+  const rowSel = (i, what) => document.querySelector('form select[aria-label="상품' + i + ' ' + what + '"]');
+  async function fillRow(i, ln, p) {
+    const r = ln.r, tag = '상품' + i + '(' + (ln.kind === 'net' ? '인터넷' : ln.kind === 'phone' ? '전화' : ln.kind === 'add' ? '추가 TV' : 'TV') + ')';
+    const s1 = await waitFor(() => { const s = rowSel(i, '선택'); return hasOpts(s) ? s : null; }, 6000);
+    if (!s1) { todo.push(tag + ': 상품 줄이 없어요 — 직접 선택'); return; }
+    if (ln.kind === 'phone') { todo.push(tag + ' ' + r.opt + ': 전화는 직접 선택'); return; }
+    if (!setSel(s1, t => nz(t) === (ln.kind === 'net' ? '인터넷' : 'TV'))) { todo.push(tag + ': 상품 종류 직접 선택'); return; }
+    const so = await waitFor(() => { const s = rowSel(i, '옵션'); return hasOpts(s) ? s : null; }, 6000);
+    let okOpt = false;
+    if (so && ln.kind === 'net') {
+      const sp = speedOf(r.opt), fam = /패밀리/.test(r.opt + r.settop), tta = /따살결|따가결/.test(r.opt + r.settop);
+      okOpt = !!sp && setSel(so, t => { const n = nz(t); return speedOf(n) === sp && /^패밀리/.test(n) === fam && /따가결|따살결/.test(n) === tta; });
+    } else if (so) {
+      const g = gradeOf(r.opt);
+      okOpt = !!g && setSel(so, t => {
+        const n = nz(t).replace(/↑/g, ''); if (/ONLY/i.test(n) || gradeOf(n) !== g) return false;
+        if (ln.kind === 'add') return /^\(추단\)/.test(n);
+        if (p.speed) return /\(\+/.test(n) && speedOf(n.replace(/^.*\(\+/, '')) === p.speed;
+        return /^\(단독\)/.test(n);
+      });
+    }
+    if (!okOpt) { todo.push(tag + ' ' + r.opt + ': 옵션 직접 선택'); return; }
+    okL.push(tag);
+    const sy = await waitFor(() => { const s = rowSel(i, '약정'); return hasOpts(s) ? s : null; }, 5000);
+    if (!sy || !setSel(sy, t => /3년/.test(t))) todo.push(tag + ': 약정 직접 선택');
+    const sd = await waitFor(() => { const s = rowSel(i, '할인탭'); return hasOpts(s) ? s : null; }, 5000);
+    if (ln.kind === 'net') {
+      const sv = r.service;
+      const want = sv === null || sv === undefined || sv === '' ? null : /7D/i.test(sv) ? /^7D/i : /wifi|와이파이/i.test(sv) ? /^WIFI/i : /^없음$/.test(nz(sv)) ? /^미신청$/ : null;
+      if (!sd || !want || !setSel(sd, t => want.test(nz(t)))) todo.push(tag + ': 할인탭(와이파이) 직접 선택' + (sv ? ' — 우리웹 부가서비스: ' + sv : ''));
+    } else {
+      const m = SETTOP.find(([re]) => re.test(nz(r.settop)));
+      if (!sd || !m || !setSel(sd, t => nz(t) === m[1])) todo.push(tag + ': 할인탭(셋탑박스) 직접 선택' + (r.settop ? ' — 우리웹: ' + r.settop : ''));
+      const sb = await waitFor(() => { const s = rowSel(i, '부가서비스'); return hasOpts(s) ? s : null; }, 3000);
+      if (!sb || !setSel(sb, t => nz(t) === '부가서비스')) todo.push(tag + ': 부가서비스 직접 선택');
+    }
+  }
+  async function fillProducts(c) {
+    const p = plan(c);
+    if (!setSel(q('telecom'), t => /^KT$/i.test(nz(t)))) { todo.push('상품 정보: 회사(KT)를 고르지 못했어요 — 직접 선택'); return; }
+    await sleep(300);
+    if (!p.lines.length) { todo.push('상품 정보: 우리웹에서 상품을 못 읽었어요 — 직접 선택'); return; }
+    if (!setSel(q('set'), t => nz(t) === p.setText)) todo.push('결합 형태(' + p.setText + ') 직접 선택');
+    else okL.push('결합 ' + p.setText);
+    if (p.over) todo.push('상품이 많아요 — 결합 형태와 상품 줄을 확인해 주세요');
+    const rg = await waitFor(() => hasOpts(q('policyRegion')) ? q('policyRegion') : null, 6000);
+    if (!rg || !setSel(rg, t => nz(t) === '전국')) todo.push('지역(전국) 직접 선택'); else okL.push('지역 전국');
+    for (let i = 0; i < p.lines.length; i++) { await fillRow(i + 1, p.lines[i], p); draw(); }
+  }
+
+  // ── 전체 채우기 ──
+  async function fill(c) {
+    head = '<b style="color:#1a7f37">' + esc(c.name || '이름 없음') + '</b> 고객 입력 중…'; draw();
+    if (put('customerName', c.name)) okL.push('고객명'); else todo.push('고객명');
+    if (!c.personal) todo.push('고객 종류: 우리웹이 개인이 아니에요 — 직접 선택');
+    if (put('ssn1', c.j1) && put('ssn2', c.j2)) okL.push('주민번호'); else todo.push('주민번호');
+    put('zipcode', c.zip); if (put('address', c.addr)) okL.push('주소'); else todo.push('주소');
+    const t = tel(c.phone);
+    if (put('installTel', t) && put('holderTel', t)) okL.push('연락처'); else todo.push('연락처(우리웹 휴대폰번호 없음)');
+    const em = String(c.email || '').trim().split('@');
+    if (em.length === 2 && em[0] && em[1]) {
+      put('emailId', em[0]);
+      if (!setSel(q('emailSelect'), t => t.toLowerCase() === em[1].toLowerCase())) setSel(q('emailSelect'), (t, v) => v === 'etc');
+      await sleep(150); put('emailDomain', em[1]); okL.push('이메일');
+    } else todo.push('이메일(우리웹에 없음)');
+    const JD = { 'SK': 'SKT', 'KT': 'KT', 'LG': 'LG', 'SK알뜰폰': '알뜰폰-SKT', 'KT알뜰폰': '알뜰폰-KT', 'LG알뜰폰': '알뜰폰-LG' };
+    const fixed = [['authType', '고객인증'], ['receiptRoute', '접수경로'], ['logistics', '물류관리'], ['addressProof', '주소증빙']];
+    fixed.forEach(([n, lab]) => { if (!setSel(q(n), star)) todo.push(lab + ' 직접 선택'); });
+    okL.push('고객인증·접수경로·물류·주소증빙');
+    const jd = JD[nz(c.com)];
+    if (!jd || !setSel(q('juminDate'), t => t === jd)) todo.push('고객인증 옆 통신사 직접 선택');
+    // 개통기한 = 우리웹 접수일 (달력 칸)
+    const od = q('openDeadline'), dm = String(c.date || '').match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
+    if (od && dm) {
+      const iso = dm[1] + '-' + dm[2].padStart(2, '0') + '-' + dm[3].padStart(2, '0');
+      const dp = od.parentNode && od.parentNode.querySelector('input[type="date"]');
+      if (dp) setIn(dp, iso);
+      await sleep(250);
+      if (!od.value) todo.push('개통기한: 달력에서 ' + iso + ' 직접 선택'); else okL.push('개통기한');
+    } else todo.push('개통기한 직접 선택');
+    todo.push('이미징처리 직접 선택');
+    // 납부
+    const PM = { A: '계좌이체', B: '카드납부', C: '지로납부', D: '합산청구' }[c.pay];
+    if (PM) radio('payMethod', PM); else todo.push('납부 방법(우리웹에 없음)');
+    radio('relation', '본인');
+    if (c.pay === 'A') {
+      const b = pickName(q('payBank'), c.bank, '은행'), a = put('payAccount', c.bankNo);
+      if (!b) todo.push('납부 은행 직접 선택' + (c.bank ? ' — 우리웹: ' + c.bank : ''));
+      if (!a) todo.push('납부 계좌번호(우리웹에 없음)');
+      check('payHolderSame');
+      if (b && a) {
+        okL.push('납부 계좌');
+        await sleep(300);
+        const pb = q('payBank'), row = pb && pb.closest('tr');
+        const btn = row && Array.from(row.querySelectorAll('button')).find(x => /예금주\s*조회/.test(x.textContent));
+        if (btn) { btn.click(); okL.push('예금주 조회 누름'); } else todo.push('「예금주 조회」 직접 누르기');
+      }
+    } else if (c.pay === 'B') {
+      const k = pickName(q('cardCompany'), c.card, '카드'), n = put('cardNo', c.cardNo);
+      if (!k) todo.push('카드사 직접 선택' + (c.card ? ' — 우리웹: ' + c.card : ''));
+      if (!n) todo.push('카드번호(우리웹에 없음)');
+      if (/^\d{4}$/.test(c.cardMMYY || '')) { put('cardExpYear', '20' + c.cardMMYY.slice(2)); put('cardExpMonth', c.cardMMYY.slice(0, 2)); } else todo.push('카드 유효기간 직접 입력');
+      put('cardHolder', c.cardName || c.name); check('cardHolderSame');
+      if (k && n) okL.push('납부 카드');
+    } else if (PM) todo.push('납부 정보(' + PM + ') 확인');
+    // 사은품: 유치자 지급 고정, 사은품 명·금액은 비움
+    if (setSel(q('payTo'), t => nz(t) === '유치자지급')) okL.push('사은품 지급처'); else todo.push('사은품 지급처 직접 선택');
+    if (c.gNo) {
+      const gb = pickName(q('giftBank'), c.gBank, '은행'); put('giftAccount', c.gNo); put('giftHolder', c.gName);
+      if (!gb) todo.push('사은품 은행 직접 선택' + (c.gBank ? ' — 우리웹: ' + c.gBank : '')); else okL.push('사은품 계좌');
+      if (gb && nz(c.gNo).replace(/\D/g, '') !== nz(c.bankNo).replace(/\D/g, '')) {
+        await sleep(300);
+        const gh = q('giftHolder'), cellEl = gh && gh.closest('td');
+        const gbtn = cellEl && Array.from(cellEl.querySelectorAll('button')).find(x => /예금주\s*조회/.test(x.textContent));
+        if (gbtn) gbtn.click();
+      }
+    }
+    if (put('finalConsult', c.memo)) okL.push('기타 내용');
+    draw();
+    await fillProducts(c);
+    if (check('agree1') && check('agree2')) okL.push('동의 2개'); else todo.push('개인정보 동의 직접 체크');
+    head = '<b style="color:#1a7f37">' + esc(c.name || '이름 없음') + '</b> 고객 입력 끝 — 확인 후 「저장하기」'; draw();
+  }
+
+  // ── 진행: 고객정보 받기 → (로그인 기다림) → 접수등록 화면이 뜨면 한 번만 채움 ──
+  let cust = null, started = false, moved = false;
+  W.addEventListener('message', e => {
+    if (!e.data || !FROM.test(e.origin)) return;
+    if (e.data.kkf === 'wl-new') { ask(); return; }
+    if (e.data.kkf !== 'wl-cust' || !e.data.cust) return;
+    if (cust && started && e.data.cust.key !== cust.key) { location.reload(); return; }   // 다른 고객으로 다시 보냄 → 새 화면에서 다시
+    if (!cust || !started) { cust = e.data.cust; head = '<b style="color:#1a7f37">' + esc(cust.name || '이름 없음') + '</b> 고객 준비됨 — 접수등록 화면을 기다려요 (로그인은 직접)'; draw(); }
+  });
+  function ask() { try { W.opener.postMessage({ kkf: 'need-wl-cust' }, '*'); } catch (e) {} }
+  let asks = 0;
+  const askT = setInterval(() => { if (cust || ++asks > 25) { clearInterval(askT); if (!cust) { head = '<b style="color:#c00">우리웹에서 고객정보를 못 받았어요</b> — 우리웹 고객 화면(KT, 상부점 우리정보)에서 「상부점 전송」을 다시 눌러주세요'; draw(); } return; } ask(); }, 800);
+  ask();
+  W.addEventListener('focus', () => { if (cust) ask(); });
+  setInterval(() => {
+    if (!box.parentNode && document.body) document.body.appendChild(box);
+    if (!cust || started) return;
+    const nameEl = q('customerName');
+    if (nameEl && location.hash.indexOf('view=register') > -1) {
+      started = true;
+      if (nameEl.value) { head = '<b style="color:#c00">이미 입력된 내용이 있어서 건드리지 않았어요</b> — 새 접수등록 화면에서 다시 눌러주세요'; draw(); return; }
+      fill(cust).catch(err => { todo.push('자동입력 중 오류 — 나머지는 직접 입력해 주세요'); draw(); });
+    } else if (!moved && !nameEl && document.querySelector('button[aria-label="로그아웃"]') && location.hash.indexOf(REG) < 0) {
+      moved = true; location.hash = '#' + REG;   // 로그인 후 다른 화면으로 가면 접수등록 화면으로
+    }
+  }, 700);
 })();
