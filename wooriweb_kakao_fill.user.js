@@ -1,3 +1,23 @@
+// ==UserScript==
+// @name         우리웹 카톡접수 자동채우기
+// @namespace    dadream-tools
+// @version      0.6.4
+// @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
+// @match        http://dadream.net/customer_i/*regist*
+// @match        https://dadream.net/customer_i/*regist*
+// @match        http://www.dadream.net/customer_i/*regist*
+// @match        https://www.dadream.net/customer_i/*regist*
+// @match        https://yes.skbroadband.com/normal.do*
+// @match        https://www.kmcert.com/kmcis/*
+// @match        https://hcoc.uplus.co.kr/*
+// @match        https://online.kt.com/itg/simple/simpleCustomerInfoPop.do*
+// @match        https://online.kt.com/api-client-info/auth-edge/*
+// @match        https://nice.checkplus.co.kr/cert/*
+// @updateURL    https://tools.dadream.net/wooriweb_kakao_fill.user.js
+// @downloadURL  https://tools.dadream.net/wooriweb_kakao_fill.user.js
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
 // 카톡 접수 메시지 파서 (브라우저/Node 공용)
 (function (root) {
   'use strict';
