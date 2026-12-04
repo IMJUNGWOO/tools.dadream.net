@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.6.7
+// @version      0.6.8
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1574,6 +1574,16 @@
         pay: l.pay, bank: l.bank, bankNo: l.bankNo, bankName: val('g_bank_name'), card: l.card, cardNo: l.cardNo, cardMMYY: l.cardMMYY, cardName: val('g_card_name'),
         gBank: selText('g_sp_bank_idx'), gNo: val('g_sp_bank_no').replace(/\D/g, ''), gName: val('g_sp_bank_name'),
         memo: memo ? memo.value.trim() : '', rows,
+        oss: l.oss ? ossInfo(Array.from(document.querySelectorAll('textarea[name="g_bigo"]')).map(t => t.value).join('\n')) : null,
+      };
+    }
+    // 기타내용에 적힌 원스탑(OSS 전환) 양식 읽기: 신청인/생년월일/휴대폰번호/해지신청 통신사·상품·주소/설치희망일/해지희망일
+    function ossInfo(text) {
+      const g = re => { const m = String(text || '').match(re); return m ? m[1].trim() : ''; };
+      return {
+        owner: g(/신청인\s*[:：]\s*([^\n]+)/), birth: g(/생년월일\s*[:：]\s*(\d{6,8})/), phone: g(/휴대폰\s*번호\s*[:：]\s*([\d\- ]+)/).replace(/\D/g, ''),
+        telco: g(/해지\s*신청\s*통신사\s*[:：]\s*([^\n]+)/), prod: g(/해지\s*신청\s*상품[^:：\n]*[:：]\s*([^\n]+)/), addr: g(/해지\s*신청\s*주소\s*[:：]\s*([^\n]+)/),
+        open: g(/설치\s*희망일\s*[:：]\s*([^\n]+)/), cancel: g(/해지\s*희망일\s*[:：]\s*([^\n]+)/),
       };
     }
     W.addEventListener('message', e => {
@@ -2632,6 +2642,7 @@
         if (netSel && sp && setSel(netSel, t => spd(t) === sp.toUpperCase() && fam(t) === fam(netRow.opt))) okL.push('인터넷 상품'); else todo.push('인터넷 상품 직접 선택 — 우리웹: ' + netRow.opt);
       }
       const tvSels = sels.filter(x => kindOf(x) === 'tv');
+      const used = new Set();
       const tvRows = main.slice(0, 1).concat(tvs.filter(r => r !== main[0]));
       tvRows.forEach((r, i) => {
         const lab = i === 0 ? 'TV (주)' : 'TV (부' + i + ')', want = nz(r.opt).replace(/^\((추셋|추단)\)/, '');
@@ -2641,8 +2652,13 @@
           if (!ok) { const h = Array.from(x.options).filter(o => o.value !== '' && nz(o.text).indexOf(want) === 0); ok = h.length === 1 && setSel(x, (t, v) => v === h[0].value); }
         }
         if (ok) okL.push(lab + ' 상품'); else todo.push(lab + ' 상품 직접 선택 — 우리웹: ' + r.opt);
+        // TV 장비(셋탑)는 일단 고급형으로 통일 — 확인 알림
+        const sec = x && (x.closest('[id^="sec"], .bb_gray, section') || x.parentNode.parentNode);
+        const eq = (sec ? Array.from(sec.querySelectorAll('select')) : []).concat(Array.from(wrap.querySelectorAll('select'))).filter(e => e.options.length > 1 && nz(e.options[0].text) === '장비선택' && Array.from(e.options).some(o => nz(o.text) === '고급형'));
+        const eqSel = eq.find(e => sec && sec.contains(e) && !used.has(e)) || eq.find(e => !used.has(e));
+        if (eqSel && setSel(eqSel, t => nz(t) === '고급형')) { used.add(eqSel); todo.push(lab + ' 장비: 고급형으로 넣었어요 — 맞는지 확인'); } else todo.push(lab + ' 장비 직접 선택');
       });
-      todo.push('장비·이벤트·상품권' + (rows.some(r => /전화/.test(r.prod)) ? '·전화 상품' : '') + '은 직접 선택');
+      todo.push('인터넷 장비·이벤트·상품권' + (rows.some(r => /전화/.test(r.prod)) ? '·전화 상품' : '') + '은 직접 선택');
     }
     const mm = document.getElementById('memo_textarea');
     if (mm && c.memo && put(mm, c.memo)) okL.push('메모');
@@ -2658,7 +2674,55 @@
     } else if (a1 && !a1.value) todo.push('설치 주소: 우리웹 주소로 검색어를 못 만들었어요 — 직접 찾기');
     if (a1 && a1.value) { okL.push('설치 주소'); if (c.detail) { put('rcp_addr2', c.detail); okL.push('상세 주소'); } }
     else if (k.kw) todo.push('설치 주소: 「주소찾기」에서 직접 선택 (검색어: ' + k.kw + ')' + (c.detail ? ', 상세 주소도 직접' : ''));
+    if (c.oss) await fillOss(c, k);
     head = '<b style="color:#1a7f37">' + esc(c.name || '이름 없음') + '</b> 고객 입력 끝 — 확인 후 「저장」'; draw();
+  }
+
+  // 원스탑(OSS 전환) 정보: 우리웹 기타내용의 양식(신청인~해지희망일)을 읽어 채움
+  async function fillOss(c, kMain) {
+    const o = c.oss, miss = [];
+    if (!o.owner && !o.telco && !o.addr) { todo.push('원스탑 정보: 우리웹 기타내용에서 OSS 양식을 못 찾았어요 — 직접 입력'); draw(); return; }
+    const sec = document.getElementById('section_onestop_oss') || F();
+    // 해지신청 상품 → 상품 종류 체크
+    const pr = nz(o.prod), want = [];
+    if (/인터넷/.test(pr.replace(/인터넷전화/g, ''))) want.push('15');
+    if (/tv|티비|iptv/i.test(pr)) want.push('16');
+    if (/전화/.test(pr)) want.push('19');
+    want.forEach(v => tick(sec.querySelector('[name="ros_product_types[]"][value="' + v + '"]')));
+    if (!want.length) miss.push('상품 종류');
+    // 전 통신사
+    const tl = nz(o.telco).toUpperCase();
+    const TMAP = [[/스카이|SKYLIFE/, 'KT Skylife'], [/^KT/, 'KT'], [/SKB|브로드|^SK$/, 'SKB'], [/SKT/, 'SKT'], [/헬로/, 'LG헬로비전'], [/티브로드/, '티브로드'], [/딜라이브/, '딜라이브'], [/CMB/, 'CMB'], [/HCN|현대/, '현대HCN']];
+    const tm = TMAP.find(([re]) => re.test(tl));
+    if (!tm || !setSel(document.getElementById('ros_prev_telco'), (t, v) => v === tm[1])) miss.push('전 통신사' + (o.telco ? '(' + o.telco + ')' : ''));
+    // 명의자·주소·휴대폰은 항상 「고객정보와 동일」 체크. 체크해도 비어 있으면 양식 값으로 채움
+    ['ros_owner_same', 'ros_addr_same', 'ros_phone_same'].forEach(id => tick(document.getElementById(id)));
+    await sleep(300);
+    const on = byName('ros_prev_owner_name');
+    if (on && !on.value && !put(on, o.owner || c.name)) miss.push('전 통신사 명의자');
+    const b = o.birth.length === 8 ? o.birth : o.birth.length === 6 ? (o.birth === c.j1 && c.birth8 ? c.birth8 : (Number(o.birth.slice(0, 2)) <= 7 ? '20' : '19') + o.birth) : c.birth8;
+    if (!put('ros_birth', b)) miss.push('생년월일');
+    const rp = document.getElementById('ros_phone');
+    if (rp && !rp.value && !put(rp, c.phone || o.phone)) miss.push('휴대폰 번호');
+    const rt = document.getElementById('ros_phone_telco');
+    if (rt && !rt.value) { const T2 = { 'SK': 'SKT', 'KT': 'KT', 'LG': 'LG', 'SK알뜰폰': 'SKT알뜰폰', 'KT알뜰폰': 'KT알뜰폰', 'LG알뜰폰': 'LG알뜰폰' }[nz(c.com)]; if (!(T2 && setSel(rt, (t, v) => v === T2))) miss.push('휴대폰 통신사'); }
+    // 희망일 (월/일만 적힌 경우 가장 가까운 앞날로)
+    const day = s => {
+      let m = String(s || '').match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/); if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+      m = String(s || '').match(/(\d{1,2})\s*[\/.\-월]\s*(\d{1,2})/); if (!m) return '';
+      const now = new Date(); let y = now.getFullYear(); const d = new Date(y, Number(m[1]) - 1, Number(m[2]));
+      if (d.getTime() < now.getTime() - 30 * 86400000) y++;
+      return y + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
+    };
+    if (!put(document.getElementById('ros_hope_open_date'), day(o.open))) miss.push('개통희망일');
+    if (!put(document.getElementById('ros_hope_cancel_date'), day(o.cancel))) miss.push('해지희망일');
+    // 주소: 「고객정보와 동일」로 들어옴. 양식의 해지 주소가 설치 주소와 다르면 알림
+    const ra = document.getElementById('ros_addr1'), ko = keyword(o.addr);
+    if (ra && !ra.value) miss.push('설치 주소(고객정보와 동일이 안 들어왔어요)');
+    if (ko.kw && kMain.kw && ko.kw !== kMain.kw) todo.push('원스탑 주소: 기타내용의 해지 주소(' + ko.kw + ')가 설치 주소와 달라요 — 확인');
+    okL.push('원스탑 정보');
+    todo.push('원스탑 정보: OSS 상태는 직접 선택' + (miss.length ? ', 못 채운 칸 — ' + miss.join(', ') : ''));
+    draw();
   }
 
   let asks = 0;
