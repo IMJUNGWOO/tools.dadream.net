@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.3.1
+// @version      0.3.2
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1117,6 +1117,7 @@
     const det = v.addrDetail;
     const putDetail = () => { const e = $n('c_address_etc'); if (det && e && e.value !== det) { e.value = det; fire(e); mark(e, true); return true; } return false; };
     putDetail();
+    setSelectBy('c_auth_chk', byValue('A'), '고객인증(인증대기)');
     const ok = await waitOptions('g_code_area', 8000);
     const area = $n('g_code_area');
     if (area) {
