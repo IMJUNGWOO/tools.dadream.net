@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.6.4
+// @version      0.6.5
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1916,7 +1916,7 @@
     let c = null, asks = 0;
     W.addEventListener('message', e => {
       if (!e.data) return;
-      if (e.data.kkf === 'kt-cust' && e.data.cust && RELAY_OK.test(e.origin) && !c) { c = e.data.cust; if (isNice) startNice(c); }
+      if (e.data.kkf === 'kt-cust' && e.data.cust && RELAY_OK.test(e.origin) && !c) { c = e.data.cust; if (isNice) startNice(c); else startAuth(c); }
       if (e.data.kkf === 'need-kt-cust' && c && RELAY_OK.test(e.origin)) e.source.postMessage({ kkf: 'kt-cust', cust: c }, e.origin);
     });
     const ask = setInterval(() => { if (c || ++asks > 20) return clearInterval(ask); ups.forEach(u => { try { u.postMessage({ kkf: 'need-kt-cust' }, '*'); } catch (e) {} }); }, 700);
@@ -1926,6 +1926,24 @@
   let on = false; try { on = sessionStorage.getItem('kkfKt') === '1'; } catch (e) {}
   if (!on || !W.opener) return;
 
+  // ── KT 본인인증 창: 핸드폰 탭이면 「본인인증」 자동 클릭 ──
+  function startAuth(c) {
+    const vis = el => !!(el && el.offsetParent !== null);
+    let n = 0, clicked = false;
+    const t = setInterval(() => {
+      if (++n > 40) return clearInterval(t);
+      // PASS 인증서 탭이 보이는 경우: 통신사·휴대폰번호 입력
+      const ctn = document.getElementById('PASScertCtn'), tl = document.getElementById('PASScertTlcmType');
+      if (vis(ctn) && !ctn.value && c.phone) {
+        const code = /^SK/.test(c.com || '') ? 'S' : /^KT/.test(c.com || '') ? 'K' : /^LG/.test(c.com || '') ? 'L' : '';
+        if (tl && code) { tl.value = code; tl.dispatchEvent(new Event('change', { bubbles: true })); }
+        ctn.value = c.phone; ['input', 'keyup', 'change'].forEach(ev => ctn.dispatchEvent(new Event(ev, { bubbles: true })));
+      }
+      const phoneTab = document.getElementById('userIdCheck3'), btn = document.getElementById('certBtn');
+      if (!clicked && phoneTab && phoneTab.classList.contains('on') && vis(btn) && !btn.disabled) { clicked = true; clearInterval(t); btn.click(); }
+    }, 500);
+  }
+
   // ── PASS(NICE) 창: 통신사 → 문자(SMS) 인증 → 이름·생년월일·성별·휴대폰 ──
   function startNice(c) {
     const TEL = { 'SK': 'telcomSK', 'KT': 'telcomKT', 'LG': 'telcomLG', 'SK알뜰폰': 'telcomSM', 'KT알뜰폰': 'telcomKM', 'LG알뜰폰': 'telcomLM' };
@@ -1934,16 +1952,33 @@
     bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483000;background:#fffbe6;border-top:2px solid #ff3a4a;padding:6px 10px;font:12px/1.5 "Malgun Gothic",sans-serif;color:#222';
     const note = m => { bar.textContent = '우리웹 자동입력 — ' + m; if (document.body && !bar.parentNode) document.body.appendChild(bar); };
     const done = new Set();
+    const tries = {};
+    const digits = s => String(s || '').replace(/\D/g, '');
+    // 단계가 나타난 칸에 값을 넣음. 사이트가 칸을 비우면 몇 번 더 다시 넣음. 직원이 다른 값을 넣었으면 건드리지 않음
     const put = (el, v) => {
-      if (!el || !v || done.has(el.id)) return false;
+      if (!el || !v) return false;
       const li = el.closest('.step_item'); if (li && !li.classList.contains('on')) return false;   // 아직 안 나온 단계
-      done.add(el.id);
-      if (el.value) return false;                                                                    // 직원이 넣은 값은 그대로
-      try { el.focus(); } catch (e) {}
+      if (el.value) { if (el.value !== v && digits(el.value) !== digits(v)) tries[el.id] = 99; return false; }
+      if ((tries[el.id] = (tries[el.id] || 0) + 1) > 12) return false;
+      try { el.focus(); el.click(); } catch (e) {}
       const d = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, 'value');
       try { d.set.call(el, v); } catch (e) { el.value = v; }
-      ['keydown', 'input', 'keyup', 'change'].forEach(t => el.dispatchEvent(new Event(t, { bubbles: true })));
+      ['keydown', 'keypress', 'input', 'keyup', 'change'].forEach(t => el.dispatchEvent(new Event(t, { bubbles: true })));
       return true;
+    };
+    // 중간 단계의 「다음」 자동 클릭 (보안문자 단계의 마지막 「다음」은 직접)
+    const nextOnce = () => {
+      const b = document.getElementById('btnSubmit'), cap = document.querySelector('.step_captcha');
+      if (!b || b.classList.contains('btnSubmit') || (cap && cap.classList.contains('on'))) return;
+      const key = 'next:' + b.className;
+      if (done.has(key)) return; done.add(key);
+      setTimeout(() => {
+        if (b.classList.contains('btnSubmit')) return;
+        // 지금 보이는 칸이 하나라도 비어 있으면 누르지 않고 다음 번에 다시 시도
+        const empty = Array.from(document.querySelectorAll('.step_item.on input[type="text"]')).some(i => i.id !== 'captchaAnswer' && !i.value);
+        if (empty) { done.delete(key); return; }
+        b.click();
+      }, 400);
     };
     const tick = () => {
       const $ = id => document.getElementById(id);
@@ -1958,7 +1993,9 @@
           setTimeout(() => {   // 본인확인 이용 동의 자동 체크
             const ag = $('mobileCertAgree');
             if (ag && !ag.checked) ag.click();
-            note(ag && ag.checked ? '문자(SMS) 인증 선택, 본인확인 이용 동의 체크 — 「다음」을 눌러주세요' : '문자(SMS) 인증을 골랐어요 — 본인확인 이용 동의는 직접 체크 후 「다음」');
+            const nx = $('btnMobileCertStart');
+            if (ag && ag.checked && nx) { note('문자(SMS) 인증 선택, 본인확인 이용 동의 체크 — 다음으로 넘어가요'); setTimeout(() => nx.click(), 400); }
+            else note('문자(SMS) 인증을 골랐어요 — 본인확인 이용 동의는 직접 체크 후 「다음」');
           }, 300);
         }
       } else if ($('userName')) {
@@ -1967,7 +2004,10 @@
         n += put($('myNum1'), c.j1) ? 1 : 0;
         n += put($('myNum2'), c.g) ? 1 : 0;
         n += put($('mobileNo'), c.phone) ? 1 : 0;
-        if (n || !done.has('hello')) { done.add('hello'); note('우리웹 고객정보로 채워요 (' + c.name + ') — 칸이 비면 직접 입력, 보안문자와 「다음」은 직접'); }
+        nextOnce();
+        if (n || !done.has('hello')) { done.add('hello'); note('우리웹 고객정보로 채워요 (' + c.name + ') — 칸이 비면 직접 입력, 보안문자 입력 후 마지막 「다음」은 직접'); }
+        const mo = $('mobileNo'), mli = mo && mo.closest('.step_item');
+        if (mo && mli && mli.classList.contains('on') && !mo.value && (tries.mobileNo || 0) > 12 && !done.has('nophone')) { done.add('nophone'); note(c.phone ? '휴대폰번호 칸은 자동입력이 막혀 있어요 — 직접 입력해 주세요' : '우리웹에 휴대폰번호가 없어요 — 직접 입력해 주세요'); }
       }
     };
     setInterval(() => { try { tick(); } catch (e) { note('오류: ' + e.message); } }, 500);
@@ -2035,6 +2075,13 @@
     check($('agreeAll'), true);
     const all = ['agreeCheck7', 'advmReag', 'indvInfoColec'].every(id => !$(id) || $(id).checked);
     say(all ? '동의: 모두 동의' : '⚠ 동의 체크가 다 안 됐어요 — 직접 확인');
+    // 「본인인증」 버튼이 눌릴 수 있게 되면 자동 클릭 (최대 10초 기다림)
+    let w = 0;
+    const cb = setInterval(() => {
+      const b = $('certBtn');
+      if (b && b.offsetParent !== null && !b.disabled) { clearInterval(cb); b.click(); say('「본인인증」을 눌렀어요 — 인증 창이 안 뜨면 주소창 오른쪽의 팝업 차단을 "항상 허용"으로 바꿔주세요'); }
+      else if (++w > 20) { clearInterval(cb); say('「본인인증」 버튼은 직접 눌러주세요'); }
+    }, 500);
   }
 
   const box = document.createElement('div');
@@ -2043,7 +2090,7 @@
   function draw() {
     const esc = s => String(s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
     box.innerHTML = '<b>우리웹 자동입력 (우리정보)</b><br>' + (c ? log.map(x => '· ' + esc(x)).join('<br>') : '우리웹 고객정보를 받는 중… (우리웹 고객 화면 탭을 닫지 마세요)') +
-      '<br><span style="color:#777;font-size:11px">내용 확인 후 「본인인증」「상담신청」은 직접 눌러주세요.</span>';
+      '<br><span style="color:#777;font-size:11px">인증이 끝나면 내용 확인 후 「상담신청」은 직접 눌러주세요.</span>';
   }
   W.addEventListener('message', e => {
     if (!/^https?:\/\/(www\.)?dadream\.net$/.test(e.origin) || !e.data || e.data.kkf !== 'kt-cust' || !e.data.cust) return;
