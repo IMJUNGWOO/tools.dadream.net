@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.6
+// @version      0.7.7
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1913,60 +1913,11 @@
       if (setVal(inp, keyword(c.addr))) {
         const btn = Array.from(inp.closest('.w2window_content, .w2wframe').querySelectorAll('input[type="button"]')).find(b => b.value === '검색' && vis(b));
         if (btn) setTimeout(() => btn.click(), 200);
-        say('addr' + inp.id, '주소 검색: "' + keyword(c.addr) + '" — 결과에서 맞는 주소를 골라주세요');
+        say('addr' + inp.id, '주소 검색: "' + keyword(c.addr) + '" — 주소와 건물을 고른 뒤, 상세주소 칸(동)을 누르면 동·층·호를 채워요' + (c.detail ? ' (우리웹: ' + c.detail + ')' : ''));
       }
     });
-    // 2-1) 설치주소 검색 결과가 1건이고 우리웹 주소(도로명+건물번호)와 같으면 자동 선택
-    by('_wframe_srchZipAddrList').forEach(grid => {
-      const root = grid.closest('.w2wframe'); if (!root) return;
-      const inp = root.querySelector('[id$="_wframe_srchTgt"]');
-      if (!inp || !inp.dataset.kkf) return;                       // 우리가 검색한 경우만
-      const base = root.querySelector('[id$="_wframe_baseAddr"]');
-      if (base && base.textContent.trim()) return;                // 이미 선택됨
-      const links = Array.from(grid.querySelectorAll('td[col_id="displayAddr"] a')).filter(l => vis(l) && l.textContent.trim());
-      if (!links.length) return;
-      const key = 'pickaddr' + grid.id + '|' + links.length + '|' + links[0].textContent;
-      if (once.has(key)) return; once.add(key);
-      const kw = keyword(c.addr).split(' ');
-      const esc = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const same = kw.length === 2 && /(로|길)$/.test(kw[0]) && new RegExp(esc(kw[0]) + esc(kw[1]) + '(?![\\d-])').test(links[0].textContent.replace(/\s/g, ''));
-      if (links.length === 1 && same) {
-        const t = links[0];
-        ['mousedown', 'mouseup', 'click'].forEach(ev => t.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: W })));
-        say('pickaddr', '주소 자동 선택: ' + t.textContent.trim() + ' — 동·층·호 확인 후 「확인」');
-      } else say('pickaddr', links.length > 1 ? '주소 결과가 ' + links.length + '건 — 직접 골라주세요' : '⚠ 검색된 주소가 우리웹 주소와 달라요 — 직접 확인');
-    });
-    const dp = detailParts(c.detail);
-    // 2-2) 건물 선택 칸: 우리웹 상세주소의 동과 같은 "…N동" 항목 자동 선택
-    by('_wframe_selBldCd').forEach(sb => {
-      const root = sb.closest('.w2wframe'); if (!root) return;
-      const base = root.querySelector('[id$="_wframe_baseAddr"]');
-      const label = document.getElementById(sb.id + '_label');
-      const items = Array.from(document.querySelectorAll('[id^="' + sb.id + '_itemTable_"]')).filter(t => /_itemTable_\d+$/.test(t.id));
-      if (!base || !base.textContent.trim() || !label || items.length < 2) return;
-      const key = 'bld' + sb.id + '|' + base.textContent.trim();
-      if (once.has(key)) return;
-      if (!/선택/.test(label.textContent) && label.textContent.trim()) { once.add(key); return; }   // 이미 골라져 있음
-      once.add(key);
-      const dong = String(dp.dong || '').replace(/\s/g, '');
-      const hit = dong && items.filter(t => new RegExp('(^|[^0-9A-Za-z])' + dong.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '동$').test(t.textContent.replace(/\s/g, '')));
-      if (!hit || hit.length !== 1) { say('bld', '건물 선택: ' + (dong ? '"' + dong + '동"과 맞는 항목을 못 찾음' : '우리웹 상세주소에 동이 없음') + ' — 직접 선택'); return; }
-      const t = hit[0], idx = Number(t.getAttribute('index'));
-      const fire = (el, evs) => evs.forEach(ev => el.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: W })));
-      fire(document.getElementById(sb.id + '_button') || sb, ['mousedown', 'mouseup', 'click']);   // 목록 열기
-      setTimeout(() => {
-        fire(t, ['mouseover', 'mousedown', 'mouseup', 'click']);
-        setTimeout(() => {   // 화면 클릭이 안 먹으면 컴포넌트로 직접 선택
-          if (label.textContent.trim() === t.textContent.trim()) return;
-          try { const cp = comp(sb); if (cp && cp.setSelectedIndex) { cp.setSelectedIndex(idx); sb.dispatchEvent(new Event('change', { bubbles: true })); } } catch (e) {}
-          if (label.textContent.trim() !== t.textContent.trim()) say('bldx', '⚠ 건물 선택이 자동으로 안 됐어요 — "' + t.textContent.trim() + '"을 직접 골라주세요');
-        }, 500);
-      }, 250);
-      say('bld', '건물 선택: ' + t.textContent.trim());
-    });
-    by('_wframe_bldDongCd').forEach(el => setVal(el, dp.dong));
-    by('_wframe_flrCd').forEach(el => setVal(el, dp.flr));
-    by('_wframe_bldHoCd').forEach(el => { if (setVal(el, dp.ho)) say('detail', '상세주소(동·층·호) 입력 — 확인 필요' + (c.detail ? ' (우리웹: ' + c.detail + ')' : '')); });
+    // 2-1) 검색 결과에서 주소를 고르는 것과 건물 선택은 직원이 직접.
+    //      동·층·호는 직원이 상세주소 칸(동/층/호)을 눌렀을 때 채움 (아래 focusin 처리)
 
     // 3) 실명인증(본인인증) 창: 통신사·이름·주민번호·휴대폰. 인증번호받기/인증번호는 직접
     const tel = by('_wframe_telecomDiv_input_0')[0];
@@ -2011,44 +1962,72 @@
     // 설치주소가 제일 먼저라서, 비어 있으면 「우편번호 검색」 창을 자동으로 엶 (판매자 창이 닫힌 뒤, 한 번만)
     const as = g('addrSearch'), ba = g('baseAddr');
     // 신규가입 화면에 들어가자마자 누르면 화면이 "시스템 에러"를 내므로: 판매자 창이 떴다가 닫히고 1.5초 뒤에만 엶.
-    // 판매자 창이 아예 안 뜨는 경우에는 화면이 보인 지 10초 뒤에 엶
+    // 판매자 창이 안 뜨는 경우에는 화면이 보인 지 2.5초 뒤에 엶
     if (!T.formSeen) T.formSeen = now;
-    const ready = (T.dealSeen && T.dealGone && now - T.dealGone > 1500) || (!T.dealSeen && now - T.formSeen > 10000);
+    const ready = (T.dealSeen && T.dealGone && now - T.dealGone > 1000) || (!T.dealSeen && now - T.formSeen > 2500);
     if (ready && as && vis(as) && !as.disabled && ba && !ba.value && !(deal && vis(deal)) && !by('_wframe_srchTgt').length && clickOnce('addropen', as)) say('addropen', '설치주소 「우편번호 검색」 창을 열었어요');
-    // 서비스 체크 (설치주소를 고른 뒤 나타남)
+    // ── 여기부터는 설치주소가 들어간 뒤에만 진행 (이 화면은 설치주소가 제일 먼저라서, 그 전에 다른 칸을 건드리면 "시스템 에러"가 남) ──
+    if (!ba || !ba.value) { T.addrAt = 0; return; }
+    if (!T.addrAt) T.addrAt = now;
+    const anyPop = Array.from(document.querySelectorAll('.w2popup_window')).some(vis) || (deal && vis(deal));
+    if (now - T.addrAt < 1500 || anyPop) return;          // 주소 창이 닫히고 화면이 자리 잡을 때까지, 그리고 다른 창이 떠 있는 동안은 기다림
+    // 누르는 동작은 한 번에 하나씩, 1.5초 간격으로 (연달아 누르면 화면이 오류를 낼 수 있음)
+    const turn = () => { if (now - (T.lastAct || 0) < 1500) return false; T.lastAct = now; return true; };
+
+    // ① 서비스 체크
     const svc = [['인터넷', 0, c.svc.internet], ['TV', 1, c.svc.tv], ['인터넷 전화', 3, c.svc.phone]];
     if (vis(g('ckbxServiceType')) && !once.has('svc')) {
+      if (!turn()) return;
       once.add('svc');
       svc.forEach(([nm, i, want]) => { const cb = g('ckbxServiceType_input_' + i); if (cb && !cb.disabled && cb.checked !== !!want) cb.click(); });
       say('svc', '서비스 체크: ' + (svc.filter(x => x[2]).map(x => x[0]).join(', ') || '없음') + ' — 확인 필요');
+      return;
     }
+    // ② 휴대폰번호, 청구주소 상세 (값만 넣음)
     if (setVal(g('hpNumber'), c.phone)) say('hp', '휴대폰번호 입력');
     if (g('roadAndIotAddr') && g('roadAndIotAddr').value && setVal(g('roadAndIotDatAddr'), c.detail)) say('bill', '청구주소 상세 입력');
-    // 납부방법
-    if (c.pay === 'A' || c.pay === 'B') {
-      const tab = g('payMentGroup_tab_tabs' + (c.pay === 'A' ? '11' : '13'));
-      if (tab && !/w2tabcontrol_selected/.test(tab.className)) clickOnce('paytab', tab.querySelector('a'));
-      const popOpen = Array.from(document.querySelectorAll('.w2popup_window')).some(p => vis(p) && /(은행|카드) 선택/.test((p.querySelector('.w2window_header_title') || {}).textContent || ''));
-      // 은행·카드 선택 창을 자동으로 엶 (아직 "-선택-" 상태일 때 한 번만) → 창이 뜨면 위에서 자동으로 골라요
-      const openList = (id, key) => { const a = g(id); if (a && vis(a) && /선택/.test(a.textContent) && !popOpen) clickOnce(key, a); };
-      if (c.pay === 'A') {
-        if (vis(g('bankNo')) && setVal(g('bankNo'), c.bankNo)) say('pay', '납부: 은행 계좌번호 입력');
-        if (vis(g('bankNo')) && g('bankNo').value) { if (BANK.some(([re]) => re.test(c.bank || ''))) openList('bankList', 'bankopen'); else say('bankx', '⚠ 은행 "' + (c.bank || '없음') + '"을 목록과 맞추지 못함 — 「-은행선택-」에서 직접 선택'); }
-      }
-      else {
-        if (vis(g('cardNumber')) && setVal(g('cardNumber'), c.cardNo)) say('pay', '납부: 카드번호 입력');
-        if (vis(g('cardNumber')) && g('cardNumber').value) { if (CARD.some(([re]) => re.test(c.card || ''))) openList('cardList', 'cardopen'); else say('cardx', '⚠ 카드사 "' + (c.card || '없음') + '"을 목록과 맞추지 못함 — 「-카드선택-」에서 직접 선택'); }
-        if (vis(g('cardYymm'))) { if (c.cardMMYY) setVal(g('cardYymm'), c.cardMMYY); else say('yymm', '⚠ 카드 유효기간을 읽지 못함 — 직접 입력 (MMYY)'); }
-      }
-    } else say('payx', '⚠ 우리웹 납부방법이 계좌/카드가 아니에요 — 직접 선택');
-    // 전환가입 (보일 때만)
+    // ③ 전환가입 (보일 때만)
     if (vis(g('smhOscvWrap')) && !once.has('oss')) {
+      if (!turn()) return;
       once.add('oss');
       const b = g(c.oss ? 'btnSmhOscvApply' : 'btnSmhOscvRevoke');
       if (b && !/btnInputS/.test(b.className)) b.click();
       say('oss', '전환가입: ' + (c.oss ? '신청' : '미신청'));
+      return;
     }
+    // ④ 납부방법: 탭 → 번호 입력 → 은행·카드 선택 창 (맨 마지막)
+    if (c.pay === 'A' || c.pay === 'B') {
+      const tab = g('payMentGroup_tab_tabs' + (c.pay === 'A' ? '11' : '13'));
+      if (tab && !/w2tabcontrol_selected/.test(tab.className) && !once.has('paytab')) { if (!turn()) return; clickOnce('paytab', tab.querySelector('a')); return; }
+      const openList = (id, key) => { const a = g(id); if (a && vis(a) && /선택/.test(a.textContent) && !once.has(key) && turn()) clickOnce(key, a); };
+      if (c.pay === 'A') {
+        if (vis(g('bankNo')) && setVal(g('bankNo'), c.bankNo)) say('pay', '납부: 은행 계좌번호 입력');
+        if (vis(g('bankNo')) && g('bankNo').value) { if (BANK.some(([re]) => re.test(c.bank || ''))) openList('bankList', 'bankopen'); else say('bankx', '⚠ 은행 "' + (c.bank || '없음') + '"을 목록과 맞추지 못함 — 「-은행선택-」에서 직접 선택'); }
+      } else {
+        if (vis(g('cardNumber')) && setVal(g('cardNumber'), c.cardNo)) say('pay', '납부: 카드번호 입력');
+        if (vis(g('cardYymm'))) { if (c.cardMMYY) setVal(g('cardYymm'), c.cardMMYY); else say('yymm', '⚠ 카드 유효기간을 읽지 못함 — 직접 입력 (MMYY)'); }
+        if (vis(g('cardNumber')) && g('cardNumber').value) { if (CARD.some(([re]) => re.test(c.card || ''))) openList('cardList', 'cardopen'); else say('cardx', '⚠ 카드사 "' + (c.card || '없음') + '"을 목록과 맞추지 못함 — 「-카드선택-」에서 직접 선택'); }
+      }
+    } else say('payx', '⚠ 우리웹 납부방법이 계좌/카드가 아니에요 — 직접 선택');
   }
+
+  // 상세주소 칸(동/층/호)을 직원이 눌렀을 때 동·층·호를 채움. 이미 값이 있는 칸은 건드리지 않음
+  let fillingDetail = false;
+  document.addEventListener('focusin', e => {
+    const t = e.target;
+    if (fillingDetail || !c || !t || !t.id || !/_wframe_(bldDongCd|flrCd|bldHoCd)$/.test(t.id)) return;
+    const pre = t.id.replace(/(bldDongCd|flrCd|bldHoCd)$/, ''), dp = detailParts(c.detail);
+    fillingDetail = true;
+    try {
+      let n = 0;
+      [['bldDongCd', dp.dong], ['flrCd', dp.flr], ['bldHoCd', dp.ho]].forEach(([s, v]) => {
+        const el = document.getElementById(pre + s);
+        if (el && !el.value && v) { delete el.dataset.kkf; if (setVal(el, v)) n++; }
+      });
+      if (n) say('detail', '상세주소 입력: ' + [dp.dong && dp.dong + '동', dp.flr && dp.flr + '층', dp.ho && dp.ho + '호'].filter(Boolean).join(' ') + ' — 확인 필요' + (c.detail ? ' (우리웹: ' + c.detail + ')' : ''));
+      else if (!dp.dong && !dp.flr && !dp.ho) say('detail', '⚠ 우리웹 상세주소에서 동·층·호를 읽지 못했어요 — 직접 입력' + (c.detail ? ' (우리웹: ' + c.detail + ')' : ''));
+    } finally { setTimeout(() => { try { t.focus(); } catch (x) {} fillingDetail = false; }, 50); }
+  }, true);
 
   // ── 안내창 ──
   const box = document.createElement('div');
