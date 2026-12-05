@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.4
+// @version      0.7.6
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1846,6 +1846,7 @@
   const TELECOM = { 'SK': 'SKT', 'KT': 'KT', 'LG': 'LG U+', 'SK알뜰폰': '[알뜰폰] SKT', 'KT알뜰폰': '[알뜰폰] KT', 'LG알뜰폰': '[알뜰폰] LG U+' };
 
   let c = null;            // 우리웹 고객정보
+  const T = { dealSeen: 0, dealGone: 0, formSeen: 0 };   // 판매자 창이 뜬/닫힌 시각, 신규가입 화면이 보인 시각
   const log = [];          // 한 일
   const once = new Set();  // 한 번만 하는 동작
   const by = suffix => Array.from(document.querySelectorAll('[id$="' + suffix + '"]')).filter(vis);
@@ -1884,7 +1885,11 @@
     // 괄호 안(법정동·아파트 이름)은 빼고 읽음. 동은 숫자 동(1902동)을 먼저, 없으면 한 글자 동(A동, 가동)만 — "호평동" 같은 동네 이름은 동으로 보지 않음
     const t = String(d || '').replace(/\([^)]*\)/g, ' ');
     const dong = (t.match(/(\d+)\s*동(?![가-힣])/) || t.match(/(?:^|[^0-9A-Za-z가-힣])([A-Za-z가-힣])\s*동(?![가-힣])/) || [])[1] || '';
-    return { dong, flr: (t.match(/(\d+)\s*층/) || [])[1] || '', ho: (t.match(/(\d+)\s*호/) || [])[1] || '' };
+    // 호: "1901호" → 뒤 두 자리가 호(1), 그 앞이 층(19). "15층"처럼 층이 따로 적혀 있으면 그 층을 씀. 두 자리 이하(5호)는 호만
+    let flr = (t.match(/(\d+)\s*층/) || [])[1] || '', ho = (t.match(/(\d+)\s*호/) || [])[1] || '';
+    if (ho.length > 2) { if (!flr) flr = String(Number(ho.slice(0, -2))); ho = String(Number(ho.slice(-2))); }
+    else if (ho) ho = String(Number(ho));
+    return { dong, flr, ho };
   }
 
   function tick() {
@@ -1893,7 +1898,10 @@
 
     // 1) 판매자 정보 창: 전송대리점 확인 (「확인」은 직접)
     const deal = document.getElementById('posSelect_wframe_deal_select_input_0');
-    if (deal && vis(deal)) {
+    const now = Date.now();
+    if (deal && vis(deal)) { if (!T.dealSeen) T.dealSeen = now; T.dealGone = 0; } else if (T.dealSeen && !T.dealGone) T.dealGone = now;
+    // 판매자 창이 뜨고 1.5초쯤 지나 화면이 자리 잡은 뒤에 고름 (뜨자마자 건드리면 화면이 오류를 낼 수 있음)
+    if (deal && vis(deal) && now - T.dealSeen > 1500) {
       const o = Array.from(deal.options).find(x => x.text.includes('힘콤'));
       if (o && !once.has('deal')) { once.add('deal'); if (deal.value !== o.value) { deal.value = o.value; deal.dispatchEvent(new Event('change', { bubbles: true })); } say('deal', '전송대리점: ' + o.text.trim() + ' — 「확인」을 눌러주세요'); }
       else if (!o) say('deal', '⚠ 전송대리점에 힘콤이 없어요 — 직접 확인');
@@ -1985,7 +1993,14 @@
       const src = isBank ? c.bank : c.card, map = isBank ? BANK : CARD;
       const hit = map.find(([re]) => re.test(src || ''));
       const lab = hit && Array.from(p.querySelectorAll('label')).find(l => l.textContent.trim() === hit[1]);
-      if (lab) { if (clickOnce('pick' + p.id, lab)) say(isBank ? 'bank' : 'card', (isBank ? '은행' : '카드사') + ': ' + hit[1]); }
+      if (lab) {
+        if (!once.has('pick' + p.id)) {
+          once.add('pick' + p.id);
+          const inp = (lab.htmlFor && document.getElementById(lab.htmlFor)) || (lab.previousElementSibling && lab.previousElementSibling.tagName === 'INPUT' ? lab.previousElementSibling : null);
+          if (inp && !inp.checked) inp.click(); else if (!inp) lab.click();
+          say(isBank ? 'bank' : 'card', (isBank ? '은행' : '카드사') + ': ' + hit[1] + ' (우리웹: ' + src + ')');
+        }
+      }
       else say((isBank ? 'bank' : 'card') + 'x', '⚠ ' + (isBank ? '은행' : '카드사') + ' "' + (src || '없음') + '"을 목록에서 못 찾음 — 직접 선택');
     });
 
@@ -1995,7 +2010,11 @@
     const g = s => document.querySelector('[id$="_content01_body_' + s + '"]');
     // 설치주소가 제일 먼저라서, 비어 있으면 「우편번호 검색」 창을 자동으로 엶 (판매자 창이 닫힌 뒤, 한 번만)
     const as = g('addrSearch'), ba = g('baseAddr');
-    if (as && vis(as) && !as.disabled && ba && !ba.value && !(deal && vis(deal)) && !by('_wframe_srchTgt').length && clickOnce('addropen', as)) say('addropen', '설치주소 「우편번호 검색」 창을 열었어요');
+    // 신규가입 화면에 들어가자마자 누르면 화면이 "시스템 에러"를 내므로: 판매자 창이 떴다가 닫히고 1.5초 뒤에만 엶.
+    // 판매자 창이 아예 안 뜨는 경우에는 화면이 보인 지 10초 뒤에 엶
+    if (!T.formSeen) T.formSeen = now;
+    const ready = (T.dealSeen && T.dealGone && now - T.dealGone > 1500) || (!T.dealSeen && now - T.formSeen > 10000);
+    if (ready && as && vis(as) && !as.disabled && ba && !ba.value && !(deal && vis(deal)) && !by('_wframe_srchTgt').length && clickOnce('addropen', as)) say('addropen', '설치주소 「우편번호 검색」 창을 열었어요');
     // 서비스 체크 (설치주소를 고른 뒤 나타남)
     const svc = [['인터넷', 0, c.svc.internet], ['TV', 1, c.svc.tv], ['인터넷 전화', 3, c.svc.phone]];
     if (vis(g('ckbxServiceType')) && !once.has('svc')) {
@@ -2009,9 +2028,16 @@
     if (c.pay === 'A' || c.pay === 'B') {
       const tab = g('payMentGroup_tab_tabs' + (c.pay === 'A' ? '11' : '13'));
       if (tab && !/w2tabcontrol_selected/.test(tab.className)) clickOnce('paytab', tab.querySelector('a'));
-      if (c.pay === 'A') { if (vis(g('bankNo')) && setVal(g('bankNo'), c.bankNo)) say('pay', '납부: 은행 계좌번호 입력 — 「-은행선택-」을 눌러주세요 (자동으로 골라요)'); }
+      const popOpen = Array.from(document.querySelectorAll('.w2popup_window')).some(p => vis(p) && /(은행|카드) 선택/.test((p.querySelector('.w2window_header_title') || {}).textContent || ''));
+      // 은행·카드 선택 창을 자동으로 엶 (아직 "-선택-" 상태일 때 한 번만) → 창이 뜨면 위에서 자동으로 골라요
+      const openList = (id, key) => { const a = g(id); if (a && vis(a) && /선택/.test(a.textContent) && !popOpen) clickOnce(key, a); };
+      if (c.pay === 'A') {
+        if (vis(g('bankNo')) && setVal(g('bankNo'), c.bankNo)) say('pay', '납부: 은행 계좌번호 입력');
+        if (vis(g('bankNo')) && g('bankNo').value) { if (BANK.some(([re]) => re.test(c.bank || ''))) openList('bankList', 'bankopen'); else say('bankx', '⚠ 은행 "' + (c.bank || '없음') + '"을 목록과 맞추지 못함 — 「-은행선택-」에서 직접 선택'); }
+      }
       else {
-        if (vis(g('cardNumber')) && setVal(g('cardNumber'), c.cardNo)) say('pay', '납부: 카드번호 입력 — 「-카드선택-」을 눌러주세요 (자동으로 골라요)');
+        if (vis(g('cardNumber')) && setVal(g('cardNumber'), c.cardNo)) say('pay', '납부: 카드번호 입력');
+        if (vis(g('cardNumber')) && g('cardNumber').value) { if (CARD.some(([re]) => re.test(c.card || ''))) openList('cardList', 'cardopen'); else say('cardx', '⚠ 카드사 "' + (c.card || '없음') + '"을 목록과 맞추지 못함 — 「-카드선택-」에서 직접 선택'); }
         if (vis(g('cardYymm'))) { if (c.cardMMYY) setVal(g('cardYymm'), c.cardMMYY); else say('yymm', '⚠ 카드 유효기간을 읽지 못함 — 직접 입력 (MMYY)'); }
       }
     } else say('payx', '⚠ 우리웹 납부방법이 계좌/카드가 아니에요 — 직접 선택');
