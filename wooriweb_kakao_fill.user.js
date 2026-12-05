@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.7
+// @version      0.7.8
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1846,6 +1846,7 @@
   const TELECOM = { 'SK': 'SKT', 'KT': 'KT', 'LG': 'LG U+', 'SK알뜰폰': '[알뜰폰] SKT', 'KT알뜰폰': '[알뜰폰] KT', 'LG알뜰폰': '[알뜰폰] LG U+' };
 
   let c = null;            // 우리웹 고객정보
+  const pickState = {};   // 은행·카드 선택 창별 시도 기록
   const T = { dealSeen: 0, dealGone: 0, formSeen: 0 };   // 판매자 창이 뜬/닫힌 시각, 신규가입 화면이 보인 시각
   const log = [];          // 한 일
   const once = new Set();  // 한 번만 하는 동작
@@ -1884,7 +1885,8 @@
   function detailParts(d) {
     // 괄호 안(법정동·아파트 이름)은 빼고 읽음. 동은 숫자 동(1902동)을 먼저, 없으면 한 글자 동(A동, 가동)만 — "호평동" 같은 동네 이름은 동으로 보지 않음
     const t = String(d || '').replace(/\([^)]*\)/g, ' ');
-    const dong = (t.match(/(\d+)\s*동(?![가-힣])/) || t.match(/(?:^|[^0-9A-Za-z가-힣])([A-Za-z가-힣])\s*동(?![가-힣])/) || [])[1] || '';
+    // 동·층·호 칸에는 한글이 들어가면 안 됨 → 숫자 동(1902동)만, 없으면 영문 한 글자 동(A동)만 읽음. "가동"·"호평동"은 넣지 않음
+    const dong = (t.match(/(\d+)\s*동(?![가-힣])/) || t.match(/(?:^|[^0-9A-Za-z가-힣])([A-Za-z])\s*동(?![가-힣])/) || [])[1] || '';
     // 호: "1901호" → 뒤 두 자리가 호(1), 그 앞이 층(19). "15층"처럼 층이 따로 적혀 있으면 그 층을 씀. 두 자리 이하(5호)는 호만
     let flr = (t.match(/(\d+)\s*층/) || [])[1] || '', ho = (t.match(/(\d+)\s*호/) || [])[1] || '';
     if (ho.length > 2) { if (!flr) flr = String(Number(ho.slice(0, -2))); ho = String(Number(ho.slice(-2))); }
@@ -1945,12 +1947,23 @@
       const hit = map.find(([re]) => re.test(src || ''));
       const lab = hit && Array.from(p.querySelectorAll('label')).find(l => l.textContent.trim() === hit[1]);
       if (lab) {
-        if (!once.has('pick' + p.id)) {
-          once.add('pick' + p.id);
-          const inp = (lab.htmlFor && document.getElementById(lab.htmlFor)) || (lab.previousElementSibling && lab.previousElementSibling.tagName === 'INPUT' ? lab.previousElementSibling : null);
-          if (inp && !inp.checked) inp.click(); else if (!inp) lab.click();
-          say(isBank ? 'bank' : 'card', (isBank ? '은행' : '카드사') + ': ' + hit[1] + ' (우리웹: ' + src + ')');
+        // 목록이 뜨고 0.8초 뒤부터, 반영될 때까지 방식을 바꿔 가며 최대 3번 시도 (반영되면 창이 닫힘)
+        const st = pickState[p.id] || (pickState[p.id] = { seen: Date.now(), n: 0, last: 0 });
+        const tnow = Date.now();
+        if (tnow - st.seen < 800 || tnow - st.last < 1200 || st.n >= 3) { if (st.n >= 3) say((isBank ? 'bank' : 'card') + 'f', '⚠ ' + (isBank ? '은행' : '카드사') + ' "' + hit[1] + '"을 자동으로 고르지 못했어요 — 목록에서 직접 눌러주세요'); return; }
+        st.n++; st.last = tnow;
+        const inp = (lab.htmlFor && document.getElementById(lab.htmlFor)) || (lab.previousElementSibling && lab.previousElementSibling.tagName === 'INPUT' ? lab.previousElementSibling : null);
+        const mouse = (el, evs) => evs.forEach(ev => el.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: W })));
+        try { lab.scrollIntoView({ block: 'center' }); } catch (x) {}
+        if (st.n === 1) { mouse(lab, ['mouseover', 'mousedown', 'mouseup']); lab.click(); }                 // 사람이 글자를 누르는 것과 같게
+        else if (st.n === 2 && inp) { mouse(inp, ['mousedown', 'mouseup']); inp.click(); }                // 선택 버튼을 직접
+        else {                                                                                             // 화면 부품(WebSquare)에 직접 지정
+          const li = lab.closest('li'), ul = lab.closest('ul');
+          try { const cp = ul && comp(ul); if (cp && cp.setSelectedIndex) cp.setSelectedIndex(Number(lab.getAttribute('index'))); } catch (x) {}
+          if (inp) { inp.checked = true; ['click', 'input', 'change'].forEach(t => inp.dispatchEvent(new Event(t, { bubbles: true }))); }
+          if (li) mouse(li, ['mousedown', 'mouseup', 'click']);
         }
+        say(isBank ? 'bank' : 'card', (isBank ? '은행' : '카드사') + ': ' + hit[1] + ' (우리웹: ' + src + ')');
       }
       else say((isBank ? 'bank' : 'card') + 'x', '⚠ ' + (isBank ? '은행' : '카드사') + ' "' + (src || '없음') + '"을 목록에서 못 찾음 — 직접 선택');
     });
@@ -2021,6 +2034,7 @@
     try {
       let n = 0;
       [['bldDongCd', dp.dong], ['flrCd', dp.flr], ['bldHoCd', dp.ho]].forEach(([s, v]) => {
+        if (/[^0-9A-Za-z]/.test(String(v || ''))) return;   // 한글·기호가 섞인 값은 넣지 않음
         const el = document.getElementById(pre + s);
         if (el && !el.value && v) { delete el.dataset.kkf; if (setVal(el, v)) n++; }
       });
