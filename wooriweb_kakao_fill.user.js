@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.9
+// @version      0.8.0
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -24,6 +24,13 @@
 // ==/UserScript==
 (function () {
   try { if (location.hostname === 'hcoc.uplus.co.kr' && window.opener && !window.__kkfOpener) Object.defineProperty(window, '__kkfOpener', { value: window.opener, enumerable: false }); } catch (e) {}
+  // 홈 청약: 우리웹이 붙여 보낸 표시(#kkf_lgu=1)를 기억만 하고 주소에서 바로 지움 (화면이 이 표시를 읽고 오류를 낼 수 있어서)
+  try {
+    if (location.hostname === 'hcoc.uplus.co.kr' && /kkf_lgu=1/.test(location.hash)) {
+      sessionStorage.setItem('kkfLgu', '1');
+      history.replaceState(history.state, '', location.pathname + location.search);
+    }
+  } catch (e) {}
   if (window.__kkfLoaded) return;
   var __kkfRun = function () {
     if (window.__kkfLoaded) return; window.__kkfLoaded = true;
@@ -2036,7 +2043,13 @@
       [['bldDongCd', dp.dong], ['flrCd', dp.flr], ['bldHoCd', dp.ho]].forEach(([s, v]) => {
         if (/[^0-9A-Za-z]/.test(String(v || ''))) return;   // 한글·기호가 섞인 값은 넣지 않음
         const el = document.getElementById(pre + s);
-        if (el && !el.value && v) { delete el.dataset.kkf; if (setVal(el, v)) n++; }
+        // 비어 있거나, 화면이 넣어 둔 값에 한글·기호가 섞여 있으면(건물 이름 등) 우리웹 값으로 바꿈. 직원이 넣은 숫자·영문 값은 그대로 둠
+        const bad = el && /[^0-9A-Za-z]/.test(el.value);
+        if (el && (!el.value || bad)) {
+          delete el.dataset.kkf;
+          if (v) { if (bad) { const d = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, 'value'); try { d.set.call(el, ''); } catch (x) { el.value = ''; } } if (setVal(el, v)) n++; }
+          else if (bad) { try { const cp = comp(el); if (cp && cp.setValue) cp.setValue(''); } catch (x) {} el.value = ''; ['input', 'change'].forEach(t2 => el.dispatchEvent(new Event(t2, { bubbles: true }))); n++; }
+        }
       });
       if (n) say('detail', '상세주소 입력: ' + [dp.dong && dp.dong + '동', dp.flr && dp.flr + '층', dp.ho && dp.ho + '호'].filter(Boolean).join(' ') + ' — 확인 필요' + (c.detail ? ' (우리웹: ' + c.detail + ')' : ''));
       else if (!dp.dong && !dp.flr && !dp.ho) say('detail', '⚠ 우리웹 상세주소에서 동·층·호를 읽지 못했어요 — 직접 입력' + (c.detail ? ' (우리웹: ' + c.detail + ')' : ''));
@@ -2049,7 +2062,7 @@
   box.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;width:300px;max-height:60vh;overflow:auto;background:#fff;border:2px solid #e6007e;border-radius:12px;padding:10px 12px;font:12px/1.5 "Malgun Gothic",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);color:#222';
   function draw() {
     const esc = s => String(s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
-    box.innerHTML = '<b>우리웹 자동입력</b> <span style="color:#999;font-size:11px">v0.7.9</span> ' + (c ? '— ' + esc(c.name || '') : '') + '<br>' +
+    box.innerHTML = '<b>우리웹 자동입력</b> <span style="color:#999;font-size:11px">v0.8.0</span> ' + (c ? '— ' + esc(c.name || '') : '') + '<br>' +
       (c ? (log.length ? log.map(x => '· ' + esc(x[1])).join('<br>') : '로그인 후 「홈 신규 가입」 화면으로 직접 가주세요 — 화면이 뜨면 채워요') : (err ? '<b style="color:#c00">우리웹에서 고객정보를 읽다가 오류: ' + esc(err) + '</b>' : '우리웹 고객정보를 받는 중…' + (typeof asks === 'number' && asks >= 15 ? '<br><b style="color:#c00">아직 못 받았어요.</b> 「인증 전송」을 누른 우리웹 고객 화면 탭이 그대로 열려 있는지 확인하고, 그 탭에서 「인증 전송」을 다시 눌러주세요.' : ' (우리웹 고객 화면 탭을 닫지 마세요)'))) +
       '<br><span style="color:#777;font-size:11px">청구서 App·요금납부자 "가입자와 동일"은 기본값 그대로예요. 실명인증·문자인증·「다음」은 직접 눌러주세요.</span>';
   }
