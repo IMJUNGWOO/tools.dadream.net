@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.2
+// @version      0.7.3
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1479,12 +1479,27 @@
       };
     }
     W.addEventListener('message', e => {
-      if (e.origin !== 'https://hcoc.uplus.co.kr' || !e.data || e.data.kkf !== 'need-lgu-cust') return;
+      if (e.origin !== 'https://hcoc.uplus.co.kr' || !e.data) return;
+      if (e.data.kkf === 'lgu-got') { lguSlow = true; return; }   // 이미 받았다고 하면 신호를 드물게만 보냄
+      if (e.data.kkf !== 'need-lgu-cust') return;
+      lguSlow = false;
       // 홈 청약 화면 자체의 메시지 처리와 부딪히지 않도록 글자(JSON)로, 물어본 창에만 한 번 답함
       let msg;
       try { msg = { kkf: 'lgu-cust', cust: lguCust() }; } catch (x) { msg = { kkf: 'lgu-err', msg: String(x && x.message || x) }; }
       try { e.source.postMessage(JSON.stringify(msg), e.origin); } catch (y) {}
     });
+    // 홈 청약 화면은 자기를 연 창(우리웹)을 잃어버려서 먼저 물어오지 못함 → 우리웹이 연 창에 작은 신호만 보내고,
+    // 그 창이 "고객정보 필요"라고 답하면 그때 위의 방식으로 한 번 보내 줌. (신호에는 고객정보가 없고, 홈 청약 주소일 때만 전달됨)
+    let lguPing = null, lguSlow = false;
+    function pingLgu(w) {
+      if (lguPing) clearInterval(lguPing);
+      let n = 0; lguSlow = false;
+      lguPing = setInterval(() => {
+        if (++n > 400 || !w || w.closed) return clearInterval(lguPing);
+        if (lguSlow && n % 7) return;   // 받은 뒤에는 약 20초에 한 번 (화면이 새로 열렸을 때 다시 이어 주기 위해)
+        try { w.postMessage('{"kkf":"lgu-ping"}', 'https://hcoc.uplus.co.kr'); } catch (x) {}
+      }, 3000);
+    }
     // KT 간편 신청서 탭이 요청하면 이름·생년월일·성별자리·휴대폰·통신사·상품만 넘김 (주민번호 뒷자리 전체는 넘기지 않음)
     function ktCust() {
       const l = lguCust(), yy = l.j1.slice(0, 2), g = l.j2.slice(0, 1);
@@ -1622,7 +1637,7 @@
         // LG U+ → 홈 청약 시스템 (상부점 힘콤만)
         // 힘콤: 「인증 전송」은 U+ 홈 청약, 「상부점 전송」은 힘콤 접수 등록 화면
         if (/^힘콤$/.test(norm(st)) && kind === 'reg') { const w = W.open(HC_URL, 'kkf_hc'); setTimeout(() => { try { w.postMessage({ kkf: 'hc-new' }, 'https://ontongworks.kr'); } catch (x) {} }, 700); return; }
-        if (/^힘콤$/.test(norm(st))) { W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu'); return; }
+        if (/^힘콤$/.test(norm(st))) { pingLgu(W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu')); return; }
         if (/^두웰$/.test(norm(st))) { alert(TAG + ' 두웰은 아직 U+ 홈 청약 시스템에 전송대리점 선택이 없어요.'); return; }
         alert(TAG + ' LG U+는 상부점이 힘콤일 때만 보낼 수 있어요. (현재: ' + (st || '없음') + ')'); return;
       }
@@ -2043,6 +2058,8 @@
   W.addEventListener('message', e => {
     if (!/^https?:\/\/(www\.)?dadream\.net$/.test(e.origin)) return;
     const d = parse(e.data); if (!d) return;
+    // 우리웹이 보낸 신호: 아직 고객정보가 없으면 그 창에 바로 물어봄 (이 화면이 자기를 연 창을 잃어버려도 이어짐)
+    if (d.kkf === 'lgu-ping') { try { e.source.postMessage({ kkf: c ? 'lgu-got' : 'need-lgu-cust' }, e.origin); } catch (x) {} return; }
     if (d.kkf === 'lgu-err') { err = String(d.msg || ''); draw(); return; }
     if (d.kkf !== 'lgu-cust' || !d.cust) return;
     if (!c) { c = d.cust; draw(); if (bc) try { bc.postMessage({ kkf: 'cust', cust: c }); } catch (x) {} }
