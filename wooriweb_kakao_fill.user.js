@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.8
+// @version      0.7.9
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1965,7 +1965,7 @@
         }
         say(isBank ? 'bank' : 'card', (isBank ? '은행' : '카드사') + ': ' + hit[1] + ' (우리웹: ' + src + ')');
       }
-      else say((isBank ? 'bank' : 'card') + 'x', '⚠ ' + (isBank ? '은행' : '카드사') + ' "' + (src || '없음') + '"을 목록에서 못 찾음 — 직접 선택');
+      else say((isBank ? 'bank' : 'card') + 'x', '⚠ ' + (isBank ? '은행' : '카드사') + ' 선택 창: 우리웹 "' + (src || '없음') + '"' + (hit ? ' → "' + hit[1] + '"' : '') + '을 목록(' + p.querySelectorAll('label').length + '개)에서 못 찾음 — 직접 선택');
     });
 
     // 5) 고객정보 화면
@@ -2049,7 +2049,7 @@
   box.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;width:300px;max-height:60vh;overflow:auto;background:#fff;border:2px solid #e6007e;border-radius:12px;padding:10px 12px;font:12px/1.5 "Malgun Gothic",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);color:#222';
   function draw() {
     const esc = s => String(s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
-    box.innerHTML = '<b>우리웹 자동입력</b> ' + (c ? '— ' + esc(c.name || '') : '') + '<br>' +
+    box.innerHTML = '<b>우리웹 자동입력</b> <span style="color:#999;font-size:11px">v0.7.9</span> ' + (c ? '— ' + esc(c.name || '') : '') + '<br>' +
       (c ? (log.length ? log.map(x => '· ' + esc(x[1])).join('<br>') : '로그인 후 「홈 신규 가입」 화면으로 직접 가주세요 — 화면이 뜨면 채워요') : (err ? '<b style="color:#c00">우리웹에서 고객정보를 읽다가 오류: ' + esc(err) + '</b>' : '우리웹 고객정보를 받는 중…' + (typeof asks === 'number' && asks >= 15 ? '<br><b style="color:#c00">아직 못 받았어요.</b> 「인증 전송」을 누른 우리웹 고객 화면 탭이 그대로 열려 있는지 확인하고, 그 탭에서 「인증 전송」을 다시 눌러주세요.' : ' (우리웹 고객 화면 탭을 닫지 마세요)'))) +
       '<br><span style="color:#777;font-size:11px">청구서 App·요금납부자 "가입자와 동일"은 기본값 그대로예요. 실명인증·문자인증·「다음」은 직접 눌러주세요.</span>';
   }
