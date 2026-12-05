@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.6.8
+// @version      0.6.9
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1769,11 +1769,34 @@
         setTimeout(() => {   // 본인확인 이용 동의 자동 체크
           const ag = document.getElementById('mobileCertAgree');
           if (ag && !ag.checked) ag.click();
-          note(ag && ag.checked ? '문자(SMS) 인증 선택, 본인확인 이용 동의 체크 — 「다음」을 눌러주세요' : '문자(SMS) 인증을 골랐어요. 본인확인 이용 동의는 직접 체크 후 「다음」');
+          if (!(ag && ag.checked)) { note('문자(SMS) 인증을 골랐어요. 본인확인 이용 동의는 직접 체크 후 「다음」'); return; }
+          note('문자(SMS) 인증 선택, 본인확인 이용 동의 체크 — 「다음」으로 넘어가요');
+          setTimeout(() => {   // 「다음」 자동 클릭
+            const nx = document.getElementById('btnCertAuthStart');
+            if (nx && ag.checked) nx.click(); else note('문자(SMS) 인증 선택, 본인확인 이용 동의 체크 — 「다음」을 눌러주세요');
+          }, 400);
         }, 300);
       } else if (/kmcisSms01\.jsp/.test(page)) {
-        const ok = [set('userName', c.name), set('myNum1', c.birth), set('myNum2', c.g), set('mobileNo', c.phone)].filter(Boolean).length;
-        note(ok ? '우리웹 고객정보로 채웠어요' + (c.nameCheck ? ' (이름 확인 필요)' : '') + ' — 확인하며 「다음」, 보안문자는 직접 입력' : '우리웹 고객정보가 비어 있어요 — 직접 입력해 주세요');
+        const vals = { userName: c.name, myNum1: c.birth, myNum2: c.g, mobileNo: c.phone };
+        const ok = Object.keys(vals).map(id => set(id, vals[id])).filter(Boolean).length;
+        if (!ok) { note('우리웹 고객정보가 비어 있어요 — 직접 입력해 주세요'); return; }
+        if (c.nameCheck) { note('우리웹 고객정보로 채웠어요 (이름 확인 필요) — 확인하며 「다음」, 보안문자는 직접 입력'); return; }
+        note('우리웹 고객정보로 채웠어요 — 중간 「다음」은 자동, 보안문자 입력 후 마지막 「다음」은 직접');
+        // 중간 단계의 「다음」 자동 클릭 (보안문자 단계의 마지막 「다음」은 누르지 않음)
+        const clicked = new Set(); let n = 0;
+        const t = setInterval(() => {
+          if (++n > 40) return clearInterval(t);
+          const cap = document.querySelector('.step_captcha');
+          const b = Array.from(document.querySelectorAll('button.btn_next')).find(x => !x.classList.contains('btnLayerClose') && x.offsetParent !== null);
+          if (!b) return;
+          if (b.classList.contains('btnSubmit') || (cap && cap.classList.contains('on'))) { clearInterval(t); note('우리웹 고객정보로 채웠어요 — 보안문자를 입력하고 「다음」을 눌러주세요'); return; }
+          const ins = Array.from(document.querySelectorAll('.step_item.on input')).filter(i => i.type !== 'hidden' && i.id !== 'securityNum');
+          ins.forEach(i => { if (!i.value && vals[i.id]) set(i.id, vals[i.id]); });   // 사이트가 칸을 비웠으면 다시 넣음
+          if (ins.some(i => !i.value)) { if (n > 12) { clearInterval(t); note('비어 있는 칸이 있어요 — 직접 입력 후 「다음」'); } return; }
+          const key = b.className;
+          if (clicked.has(key)) return;
+          clicked.add(key); b.click();
+        }, 500);
       }
     });
     try { W.opener.postMessage({ kkf: 'need-cust' }, 'https://yes.skbroadband.com'); } catch (e) {}
