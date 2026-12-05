@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.6.9
+// @version      0.7.0
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -1479,9 +1479,22 @@
       };
     }
     W.addEventListener('message', e => {
-      if (e.origin !== 'https://hcoc.uplus.co.kr' || !e.data || e.data.kkf !== 'need-lgu-cust') return;
-      e.source.postMessage({ kkf: 'lgu-cust', cust: lguCust() }, e.origin);
+      if (e.origin !== 'https://hcoc.uplus.co.kr' || !e.data) return;
+      if (e.data.kkf === 'lgu-got') { lguGot = true; return; }
+      if (e.data.kkf !== 'need-lgu-cust') return;
+      try { e.source.postMessage({ kkf: 'lgu-cust', cust: lguCust() }, e.origin); }
+      catch (x) { try { e.source.postMessage({ kkf: 'lgu-err', msg: String(x && x.message || x) }, e.origin); } catch (y) {} }
     });
+    // 홈 청약 창이 물어오지 못하는 경우를 대비해, 우리웹에서도 연 창으로 직접 보내 줌 (홈 청약 주소일 때만 전달됨)
+    let lguGot = false, lguPush = null;
+    function pushLgu(w) {
+      lguGot = false; if (lguPush) clearInterval(lguPush);
+      let n = 0;
+      lguPush = setInterval(() => {
+        if (lguGot || ++n > 400 || !w || w.closed) return clearInterval(lguPush);
+        try { w.postMessage({ kkf: 'lgu-cust', cust: lguCust() }, 'https://hcoc.uplus.co.kr'); } catch (x) {}
+      }, 1500);
+    }
     // KT 간편 신청서 탭이 요청하면 이름·생년월일·성별자리·휴대폰·통신사·상품만 넘김 (주민번호 뒷자리 전체는 넘기지 않음)
     function ktCust() {
       const l = lguCust(), yy = l.j1.slice(0, 2), g = l.j2.slice(0, 1);
@@ -1619,7 +1632,7 @@
         // LG U+ → 홈 청약 시스템 (상부점 힘콤만)
         // 힘콤: 「인증 전송」은 U+ 홈 청약, 「상부점 전송」은 힘콤 접수 등록 화면
         if (/^힘콤$/.test(norm(st)) && kind === 'reg') { const w = W.open(HC_URL, 'kkf_hc'); setTimeout(() => { try { w.postMessage({ kkf: 'hc-new' }, 'https://ontongworks.kr'); } catch (x) {} }, 700); return; }
-        if (/^힘콤$/.test(norm(st))) { W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu'); return; }
+        if (/^힘콤$/.test(norm(st))) { pushLgu(W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu')); return; }
         if (/^두웰$/.test(norm(st))) { alert(TAG + ' 두웰은 아직 U+ 홈 청약 시스템에 전송대리점 선택이 없어요.'); return; }
         alert(TAG + ' LG U+는 상부점이 힘콤일 때만 보낼 수 있어요. (현재: ' + (st || '없음') + ')'); return;
       }
@@ -2016,17 +2029,32 @@
   function draw() {
     const esc = s => String(s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
     box.innerHTML = '<b>우리웹 자동입력</b> ' + (c ? '— ' + esc(c.name || '') : '') + '<br>' +
-      (c ? (log.length ? log.map(x => '· ' + esc(x[1])).join('<br>') : '화면을 기다리는 중…') : '우리웹 고객정보를 받는 중… (우리웹 고객 화면 탭을 닫지 마세요)') +
+      (c ? (log.length ? log.map(x => '· ' + esc(x[1])).join('<br>') : '화면을 기다리는 중…') : (err ? '<b style="color:#c00">우리웹에서 고객정보를 읽다가 오류: ' + esc(err) + '</b>' : '우리웹 고객정보를 받는 중…' + (typeof asks === 'number' && asks >= 15 ? '<br><b style="color:#c00">아직 못 받았어요.</b> 「인증 전송」을 누른 우리웹 고객 화면 탭이 그대로 열려 있는지 확인하고, 그 탭에서 「인증 전송」을 다시 눌러주세요.' : ' (우리웹 고객 화면 탭을 닫지 마세요)'))) +
       '<br><span style="color:#777;font-size:11px">청구서 App·요금납부자 "가입자와 동일"은 기본값 그대로예요. 실명인증·문자인증·「다음」은 직접 눌러주세요.</span>';
   }
   const mount = () => { if (document.body && !document.getElementById('kkf-lgu')) { document.body.appendChild(box); draw(); } };
 
+  // 고객정보 받기: 우리웹 창(또는 그 사이에 낀 홈 청약 창)에 물어봄. 로그인하면서 새 창으로 넘어가도 이어지도록
+  //  - 이 창을 연 창, 그 창을 연 창…까지 거슬러 올라가며 물어봄
+  //  - 이미 받은 홈 청약 창은 다른 홈 청약 창이 물으면 그대로 전달
+  let err = '';
   W.addEventListener('message', e => {
-    if (!/^https?:\/\/(www\.)?dadream\.net$/.test(e.origin) || !e.data || e.data.kkf !== 'lgu-cust' || !e.data.cust) return;
+    if (!e.data) return;
+    const fromWoori = /^https?:\/\/(www\.)?dadream\.net$/.test(e.origin), fromSelf = e.origin === location.origin;
+    if (fromSelf && e.data.kkf === 'need-lgu-cust' && c) { try { e.source.postMessage({ kkf: 'lgu-cust', cust: c }, e.origin); } catch (x) {} return; }
+    if (!fromWoori && !fromSelf) return;
+    if (e.data.kkf === 'lgu-err' && fromWoori) { err = String(e.data.msg || ''); draw(); return; }
+    if (e.data.kkf !== 'lgu-cust' || !e.data.cust) return;
     if (!c) { c = e.data.cust; draw(); }
+    if (fromWoori) try { e.source.postMessage({ kkf: 'lgu-got' }, e.origin); } catch (x) {}
   });
+  const ups = () => { const a = []; let w = W; for (let i = 0; i < 4; i++) { try { w = w.opener; } catch (x) { break; } if (!w) break; a.push(w); } return a; };
   let asks = 0;
-  const ask = setInterval(() => { if (c || ++asks > 60) return clearInterval(ask); try { W.opener.postMessage({ kkf: 'need-lgu-cust' }, '*'); } catch (e) {} }, 1000);
+  const ask = setInterval(() => {
+    if (c || ++asks > 900) return clearInterval(ask);
+    ups().forEach(t => { try { t.postMessage({ kkf: 'need-lgu-cust' }, '*'); } catch (e) {} });
+    if (asks === 15) draw();
+  }, 1000);
   setInterval(() => { mount(); try { tick(); } catch (e) { say('err', '⚠ 오류: ' + e.message); } }, 700);
 })();
 
