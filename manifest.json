@@ -24,7 +24,7 @@
       "js": [
         "wooriweb_kakao_fill.user.js"
       ],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
     }

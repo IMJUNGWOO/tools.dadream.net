@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         우리웹 카톡접수 자동채우기
 // @namespace    dadream-tools
-// @version      0.7.3
+// @version      0.7.4
 // @description  카톡 접수 메시지를 붙여넣으면 우리웹 고객등록 화면을 자동으로 채워요. 저장은 직접 누르세요. 상부 인증·접수 화면(SKB, LG U+, KT) 자동입력.
 // @match        http://dadream.net/customer_i/*regist*
 // @match        https://dadream.net/customer_i/*regist*
@@ -20,8 +20,13 @@
 // @updateURL    https://tools.dadream.net/wooriweb_kakao_fill.user.js
 // @downloadURL  https://tools.dadream.net/wooriweb_kakao_fill.user.js
 // @grant        none
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
+(function () {
+  try { if (location.hostname === 'hcoc.uplus.co.kr' && window.opener && !window.__kkfOpener) Object.defineProperty(window, '__kkfOpener', { value: window.opener, enumerable: false }); } catch (e) {}
+  if (window.__kkfLoaded) return;
+  var __kkfRun = function () {
+    if (window.__kkfLoaded) return; window.__kkfLoaded = true;
 // 카톡 접수 메시지 파서 (브라우저/Node 공용)
 (function (root) {
   'use strict';
@@ -1479,27 +1484,14 @@
       };
     }
     W.addEventListener('message', e => {
-      if (e.origin !== 'https://hcoc.uplus.co.kr' || !e.data) return;
-      if (e.data.kkf === 'lgu-got') { lguSlow = true; return; }   // 이미 받았다고 하면 신호를 드물게만 보냄
-      if (e.data.kkf !== 'need-lgu-cust') return;
-      lguSlow = false;
-      // 홈 청약 화면 자체의 메시지 처리와 부딪히지 않도록 글자(JSON)로, 물어본 창에만 한 번 답함
+      if (e.origin !== 'https://hcoc.uplus.co.kr' || !e.data || e.data.kkf !== 'need-lgu-cust') return;
+      // 홈 청약 화면은 모르는 신호를 받으면 "시스템 에러"를 띄움 → 그 화면으로는 아무것도 보내지 않고,
+      // 물어본 쪽이 같이 건네준 전용 통로(port)로만 답함. 통로가 없으면 답하지 않음
+      const port = e.ports && e.ports[0]; if (!port) return;
       let msg;
       try { msg = { kkf: 'lgu-cust', cust: lguCust() }; } catch (x) { msg = { kkf: 'lgu-err', msg: String(x && x.message || x) }; }
-      try { e.source.postMessage(JSON.stringify(msg), e.origin); } catch (y) {}
+      try { port.postMessage(msg); } catch (y) {}
     });
-    // 홈 청약 화면은 자기를 연 창(우리웹)을 잃어버려서 먼저 물어오지 못함 → 우리웹이 연 창에 작은 신호만 보내고,
-    // 그 창이 "고객정보 필요"라고 답하면 그때 위의 방식으로 한 번 보내 줌. (신호에는 고객정보가 없고, 홈 청약 주소일 때만 전달됨)
-    let lguPing = null, lguSlow = false;
-    function pingLgu(w) {
-      if (lguPing) clearInterval(lguPing);
-      let n = 0; lguSlow = false;
-      lguPing = setInterval(() => {
-        if (++n > 400 || !w || w.closed) return clearInterval(lguPing);
-        if (lguSlow && n % 7) return;   // 받은 뒤에는 약 20초에 한 번 (화면이 새로 열렸을 때 다시 이어 주기 위해)
-        try { w.postMessage('{"kkf":"lgu-ping"}', 'https://hcoc.uplus.co.kr'); } catch (x) {}
-      }, 3000);
-    }
     // KT 간편 신청서 탭이 요청하면 이름·생년월일·성별자리·휴대폰·통신사·상품만 넘김 (주민번호 뒷자리 전체는 넘기지 않음)
     function ktCust() {
       const l = lguCust(), yy = l.j1.slice(0, 2), g = l.j2.slice(0, 1);
@@ -1637,7 +1629,7 @@
         // LG U+ → 홈 청약 시스템 (상부점 힘콤만)
         // 힘콤: 「인증 전송」은 U+ 홈 청약, 「상부점 전송」은 힘콤 접수 등록 화면
         if (/^힘콤$/.test(norm(st)) && kind === 'reg') { const w = W.open(HC_URL, 'kkf_hc'); setTimeout(() => { try { w.postMessage({ kkf: 'hc-new' }, 'https://ontongworks.kr'); } catch (x) {} }, 700); return; }
-        if (/^힘콤$/.test(norm(st))) { pingLgu(W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu')); return; }
+        if (/^힘콤$/.test(norm(st))) { W.open(LGU_URL + '#kkf_lgu=1', 'kkf_lgu'); return; }
         if (/^두웰$/.test(norm(st))) { alert(TAG + ' 두웰은 아직 U+ 홈 청약 시스템에 전송대리점 선택이 없어요.'); return; }
         alert(TAG + ' LG U+는 상부점이 힘콤일 때만 보낼 수 있어요. (현재: ' + (st || '없음') + ')'); return;
       }
@@ -1841,7 +1833,9 @@
   if (!/^hcoc\.uplus\.co\.kr$/.test(location.hostname)) return;
   try { if (/kkf_lgu=1/.test(location.hash)) sessionStorage.setItem('kkfLgu', '1'); } catch (e) {}
   let on = false; try { on = sessionStorage.getItem('kkfLgu') === '1'; } catch (e) {}
-  if (!on || !W.opener) return;
+  // 홈 청약 화면은 '자기를 연 창'을 지워 버리므로, 페이지 시작 때 기억해 둔 것(__kkfOpener)을 먼저 씀
+  const OPENER = W.__kkfOpener || W.opener;
+  if (!on || !OPENER) return;
 
   const BANK = [[/국민|kb/i, 'KB국민'], [/농협|nh/i, 'NH농협은행'], [/기업|ibk/i, '기업'], [/신한/, '신한'], [/우리/, '우리'], [/하나|외환/, '하나'],
     [/카카오/, '카카오뱅크'], [/k뱅크|케이뱅크/i, '케이뱅크'], [/토스/, '토스뱅크'], [/새마을/, '새마을금고'], [/신협/, '신협'], [/우체국/, '우체국'],
@@ -2042,11 +2036,17 @@
   }
   const mount = () => { if (document.body && !document.getElementById('kkf-lgu')) { document.body.appendChild(box); draw(); } };
 
-  // 고객정보 받기. 홈 청약 화면 자체의 메시지 처리와 부딪히지 않도록:
-  //  - 우리웹 창(다른 사이트)에만 물어보고, 홈 청약 창끼리는 별도 통로(BroadcastChannel)로만 주고받음
-  //  - 우리웹의 답은 글자(JSON)로 받음
+  // 고객정보 받기. 홈 청약 화면은 모르는 신호를 받으면 "시스템 에러"를 띄우므로, 이 화면으로는 어떤 신호도 오지 않게 함:
+  //  - 우리웹 창에 물어볼 때 전용 통로(MessageChannel)를 같이 건네고, 답은 그 통로로만 받음
+  //  - 홈 청약 창끼리는 별도 통로(BroadcastChannel)로만 주고받음
   let err = '', bc = null;
-  const parse = d => { if (typeof d !== 'string') return d; if (d.indexOf('"kkf"') < 0) return null; try { return JSON.parse(d); } catch (x) { return null; } };
+  const take = d => {
+    if (!d) return;
+    if (d.kkf === 'lgu-err') { err = String(d.msg || ''); draw(); return; }
+    if (d.kkf !== 'lgu-cust' || !d.cust || c) return;
+    c = d.cust; draw();
+    if (bc) try { bc.postMessage({ kkf: 'cust', cust: c }); } catch (x) {}
+  };
   try {
     bc = new BroadcastChannel('kkf-lgu');
     bc.onmessage = ev => {
@@ -2055,30 +2055,28 @@
       if (d.kkf === 'cust' && d.cust && !c) { c = d.cust; draw(); }
     };
   } catch (x) {}
-  W.addEventListener('message', e => {
-    if (!/^https?:\/\/(www\.)?dadream\.net$/.test(e.origin)) return;
-    const d = parse(e.data); if (!d) return;
-    // 우리웹이 보낸 신호: 아직 고객정보가 없으면 그 창에 바로 물어봄 (이 화면이 자기를 연 창을 잃어버려도 이어짐)
-    if (d.kkf === 'lgu-ping') { try { e.source.postMessage({ kkf: c ? 'lgu-got' : 'need-lgu-cust' }, e.origin); } catch (x) {} return; }
-    if (d.kkf === 'lgu-err') { err = String(d.msg || ''); draw(); return; }
-    if (d.kkf !== 'lgu-cust' || !d.cust) return;
-    if (!c) { c = d.cust; draw(); if (bc) try { bc.postMessage({ kkf: 'cust', cust: c }); } catch (x) {} }
-  });
-  // 이 창을 연 창, 그 창을 연 창…까지 거슬러 올라가되, 홈 청약 창(같은 사이트)에는 보내지 않음
+  // 기억해 둔 '연 창'부터, 그 창을 연 창…까지 거슬러 올라가되 홈 청약 창(같은 사이트)에는 보내지 않음
   const ups = () => {
-    const a = []; let w = W;
+    const a = []; let w = W, first = true;
     for (let i = 0; i < 4; i++) {
-      try { w = w.opener; } catch (x) { break; }
-      if (!w) break;
+      try { w = first ? OPENER : w.opener; } catch (x) { break; }
+      first = false;
+      if (!w || typeof w.postMessage !== 'function') break;
       let same = false; try { same = w.location.origin === location.origin; } catch (x) {}
-      if (!same) a.push(w);
+      if (!same && a.indexOf(w) < 0) a.push(w);
     }
     return a;
   };
   let asks = 0;
   const ask = setInterval(() => {
     if (c || ++asks > 900) return clearInterval(ask);
-    ups().forEach(t => { try { t.postMessage({ kkf: 'need-lgu-cust' }, '*'); } catch (e) {} });
+    ups().forEach(t => {
+      try {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = ev => { take(ev.data); try { ch.port1.close(); } catch (x) {} };
+        t.postMessage({ kkf: 'need-lgu-cust' }, '*', [ch.port2]);
+      } catch (e) {}
+    });
     if (bc) try { bc.postMessage({ kkf: 'need' }); } catch (e) {}
     if (asks === 15) draw();
   }, 1000);
@@ -2816,4 +2814,8 @@
     if (nameEl.value) { head = '<b style="color:#c00">이미 입력된 내용이 있어서 건드리지 않았어요</b> — 새 접수 등록 화면에서 다시 눌러주세요'; draw(); return; }
     fill(cust).catch(() => { todo.push('자동입력 중 오류 — 나머지는 직접 입력해 주세요'); draw(); });
   }, 700);
+})();
+
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(__kkfRun, 50); }); else __kkfRun();
 })();
